@@ -38,14 +38,34 @@ class ScanRawReader:
         self._e57 = e57
         self._scan_node = e57.data3d[index]
         self._image_file = e57.image_file
-        self._points_per_chunk = _clamp_points_per_chunk(
-            points_per_chunk, self._scan_node["points"].childCount()
-        )
-        self._ignore_unsupported_fields = ignore_unsupported_fields
-        self._fields = fields
+        self._point_count = self._scan_node["points"].childCount()
+        self._points_per_chunk = _clamp_points_per_chunk(points_per_chunk, self._point_count)
+        # Checked now so unsupported fields fail at open time, not on the first read.
+        self._field_dtypes = self._resolve_fields(fields, ignore_unsupported_fields)
         self._reader = None
         self._closed = False
+        self._exhausted = False
         e57._readers.add(self)
+
+    def _resolve_fields(self, fields: Optional[List[str]], ignore_unsupported_fields: bool) -> Dict[str, str]:
+        """Map each field to read to its numpy dtype, rejecting unsupported fields."""
+        from pye57.e57 import SUPPORTED_POINT_FIELDS
+
+        if fields is None:
+            point_fields = get_fields(libe57.StructureNode(self._scan_node["points"].prototype()))
+            supported = [f for f in point_fields if f in SUPPORTED_POINT_FIELDS]
+            unsupported = [f for f in point_fields if f not in SUPPORTED_POINT_FIELDS]
+            if unsupported and not ignore_unsupported_fields:
+                raise ValueError(
+                    "Unsupported point fields: %s.\n"
+                    "Consider using 'ignore_unsupported_fields' to skip them." % unsupported
+                )
+        else:
+            for field in fields:
+                if field not in SUPPORTED_POINT_FIELDS:
+                    raise ValueError("Unsupported point field: %s" % field)
+            supported = fields
+        return {field: SUPPORTED_POINT_FIELDS[field] for field in supported}
 
     @property
     def is_open(self) -> bool:
@@ -60,53 +80,41 @@ class ScanRawReader:
 
     def _next_chunk(self) -> Optional[Dict]:
         # Returns views into the reader's buffers, which the next read overwrites.
+        if self._exhausted:
+            # An exhausted iterator keeps signalling the end.
+            return None
         if self._closed:
             if not self._image_file.isOpen():
                 raise ValueError("I/O operation on closed E57 file")
             raise ValueError("read() called on a closed ScanRawReader")
-        if self._reader is None:
-            self._open_reader()
-        n = self._reader.read()
+        if self._point_count == 0:
+            # libE57Format refuses to open a reader on a scan with zero records.
+            n = 0
+        else:
+            if self._reader is None:
+                self._open_reader()
+            n = self._reader.read()
         if n == 0:
+            self._exhausted = True
             self.close()
             return None
         return {field: arr[:n] for field, arr in self._data.items()}
 
+    def _empty_chunk(self) -> Dict:
+        """A chunk with every field this reader yields, each with zero points."""
+        return {field: np.empty(0, dtype) for field, dtype in self._field_dtypes.items()}
+
     def _open_reader(self):
-        from pye57.e57 import SUPPORTED_POINT_FIELDS
-
-        points_node = self._scan_node["points"]
-
-        if self._fields is None:
-            point_fields = get_fields(libe57.StructureNode(points_node.prototype()))
-            supported = []
-            unsupported = []
-            for field in point_fields:
-                if field in SUPPORTED_POINT_FIELDS:
-                    supported.append(field)
-                else:
-                    unsupported.append(field)
-            if unsupported and not self._ignore_unsupported_fields:
-                raise ValueError(
-                    "Unsupported point fields: %s.\n"
-                    "Consider using 'ignore_unsupported_fields' to skip them." % unsupported
-                )
-        else:
-            for field in self._fields:
-                if field not in SUPPORTED_POINT_FIELDS:
-                    raise ValueError("Unsupported point field: %s" % field)
-            supported = self._fields
-
         self._data = {}
         buffers = libe57.VectorSourceDestBuffer()
-        for field in supported:
-            arr = np.empty(self._points_per_chunk, SUPPORTED_POINT_FIELDS[field])
+        for field, dtype in self._field_dtypes.items():
+            arr = np.empty(self._points_per_chunk, dtype)
             buffers.append(libe57.SourceDestBuffer(
                 self._image_file, field, arr, self._points_per_chunk, True, True
             ))
             self._data[field] = arr
 
-        self._reader = points_node.reader(buffers)
+        self._reader = self._scan_node["points"].reader(buffers)
 
     def close(self) -> None:
         if self._reader is not None and self._reader.isOpen():
@@ -207,7 +215,13 @@ class ScanReader:
         data = self._raw._next_chunk()
         if data is None:
             return None
+        return self._process(data)
 
+    def _empty_chunk(self) -> Dict:
+        """A chunk with every field this reader yields, each with zero points."""
+        return self._process(self._raw._empty_chunk())
+
+    def _process(self, data: Dict) -> Dict:
         # Both branches copy out of the raw reader's buffers, which the next read reuses.
         if self._valid_field is not None:
             valid = ~data.pop(self._valid_field).astype("?")
@@ -293,6 +307,9 @@ def _read_all_chunks(reader, point_count: int) -> Dict:
                 n = len(arr)
                 data[field][offset:offset + n] = arr
             offset += n
+        if not data:
+            # Empty scan: no chunk came back, but the result still has every field.
+            return reader._empty_chunk()
     if offset < point_count:
         for field in data:
             data[field] = data[field][:offset].copy()
