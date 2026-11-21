@@ -377,6 +377,78 @@ def test_points_per_chunk_capped_at_point_count(e57_path):
     assert len(chunks) == 1
 
 
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_exhausted_reader_keeps_stopping(e57_path, method):
+    e57 = pye57.E57(e57_path)
+    with getattr(e57, method)(0, points_per_chunk=100_000) as reader:
+        assert len(list(reader)) > 1
+        assert list(reader) == []
+        assert reader.read() is None
+        with pytest.raises(StopIteration):
+            next(reader)
+
+
+def test_reader_closed_early_raises(e57_path):
+    e57 = pye57.E57(e57_path)
+    reader = e57.open_scan_raw(0, points_per_chunk=1000)
+    next(reader)
+    reader.close()
+    with pytest.raises(ValueError, match="closed ScanRawReader"):
+        next(reader)
+
+
+def test_open_scan_raw_rejects_unsupported_fields_at_open(e57_with_normals_path):
+    e57 = pye57.E57(e57_with_normals_path)
+    with pytest.raises(ValueError, match="Unsupported point fields"):
+        e57.open_scan_raw(0)  # before any read
+    with e57.open_scan_raw(0, ignore_unsupported_fields=True) as reader:
+        assert "cartesianX" in next(reader)
+
+
+def _write_empty_scan(path, spherical):
+    """Write a file whose only scan has zero points (write_scan_raw can't do this)."""
+    with pye57.E57(path, mode="w") as e57:
+        imf = e57.image_file
+        scan = libe57.StructureNode(imf)
+        scan.set("guid", libe57.StringNode(imf, "{empty-scan}"))
+        prototype = libe57.StructureNode(imf)
+        if spherical:
+            coordinates = ["sphericalRange", "sphericalAzimuth", "sphericalElevation"]
+            invalid_state = "sphericalInvalidState"
+        else:
+            coordinates = ["cartesianX", "cartesianY", "cartesianZ"]
+            invalid_state = "cartesianInvalidState"
+        for field in coordinates + ["intensity"]:
+            prototype.set(field, libe57.FloatNode(imf, 0.0, libe57.E57_DOUBLE, -10.0, 10.0))
+        prototype.set(invalid_state, libe57.IntegerNode(imf, 0, 0, 2))
+        codecs = libe57.VectorNode(imf, True)
+        scan.set("points", libe57.CompressedVectorNode(imf, prototype, codecs))
+        e57.data3d.append(scan)
+    return coordinates, invalid_state
+
+
+@pytest.mark.parametrize("spherical", [False, True])
+def test_read_empty_scan(temp_e57_write, spherical):
+    coordinates, invalid_state = _write_empty_scan(temp_e57_write, spherical)
+    e57 = pye57.E57(temp_e57_write)
+    assert e57.get_header(0).point_count == 0
+
+    raw = e57.read_scan_raw(0)
+    assert sorted(raw) == sorted(coordinates + ["intensity", invalid_state])
+    assert all(len(arr) == 0 for arr in raw.values())
+    assert raw["intensity"].dtype == np.float32
+
+    data = e57.read_scan(0, intensity=True)
+    expected_fields = set(coordinates + ["intensity", "cartesianX", "cartesianY", "cartesianZ"])
+    assert set(data) == expected_fields
+    assert all(len(arr) == 0 for arr in data.values())
+    assert data["cartesianX"].dtype == np.float64
+
+    with e57.open_scan(0, intensity=True) as reader:
+        assert list(reader) == []
+    e57.close()
+
+
 def test_points_per_chunk_capped_below_libe57_limit(e57_path, monkeypatch):
     # Issue #126: libE57Format corrupts reads through buffers of 2**32 points or more.
     assert pye57.scan_reader.MAX_POINTS_PER_CHUNK < 2**32
