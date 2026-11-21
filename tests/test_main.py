@@ -1,3 +1,4 @@
+import gc
 import pytest
 import os
 import time
@@ -326,6 +327,68 @@ def test_points_per_chunk_must_be_positive_int(e57_path, points_per_chunk):
         e57.open_scan_raw(0, points_per_chunk=points_per_chunk)
     with pytest.raises(ValueError, match="points_per_chunk"):
         e57.open_scan(0, points_per_chunk=points_per_chunk)
+
+
+def test_open_scan_default_chunk_size_matches_read_scan(e57_path):
+    e57 = pye57.E57(e57_path)
+    expected = e57.read_scan(0, intensity=True, row_column=True)
+
+    with e57.open_scan(0, intensity=True, row_column=True) as reader:
+        combined = pye57.concatenate_chunks(list(reader))
+
+    assert list(combined.keys()) == list(expected.keys())
+    for field in expected:
+        np.testing.assert_array_equal(combined[field], expected[field])
+
+
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_reader_keeps_e57_alive(e57_path, method):
+    # The reader is the only reference to its E57; collecting the E57 used to close the file.
+    reader = getattr(pye57.E57(e57_path), method)(0, points_per_chunk=1000)
+    gc.collect()
+    with reader:
+        assert len(next(reader)["cartesianX"]) > 0
+
+
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_closing_e57_closes_its_readers(e57_path, method):
+    e57 = pye57.E57(e57_path)
+    reader = getattr(e57, method)(0, points_per_chunk=1000)
+    next(reader)
+    e57.close()  # used to segfault on the next read
+    with pytest.raises(ValueError, match="closed E57 file"):
+        next(reader)
+
+
+def test_reader_used_after_e57_with_block(e57_path):
+    with pye57.E57(e57_path) as e57:
+        reader = e57.open_scan(0, points_per_chunk=1000)
+    with pytest.raises(ValueError, match="closed E57 file"):
+        next(reader)
+
+
+def test_points_per_chunk_capped_at_point_count(e57_path):
+    e57 = pye57.E57(e57_path)
+    point_count = e57.get_header(0).point_count
+    with e57.open_scan_raw(0, points_per_chunk=10**9) as reader:
+        chunks = list(reader)
+        buffer_sizes = {len(arr) for arr in reader._data.values()}
+    assert buffer_sizes == {point_count}
+    assert len(chunks) == 1
+
+
+def test_points_per_chunk_capped_below_libe57_limit(e57_path, monkeypatch):
+    # Issue #126: libE57Format corrupts reads through buffers of 2**32 points or more.
+    assert pye57.scan_reader.MAX_POINTS_PER_CHUNK < 2**32
+    monkeypatch.setattr(pye57.scan_reader, "MAX_POINTS_PER_CHUNK", 1000)
+    e57 = pye57.E57(e57_path)
+    expected = e57.read_scan_raw(0)
+    with e57.open_scan_raw(0, points_per_chunk=10**9) as reader:
+        chunks = list(reader)
+    assert max(len(c["cartesianX"]) for c in chunks) == 1000
+    combined = pye57.concatenate_chunks(chunks)
+    for field in expected:
+        np.testing.assert_array_equal(combined[field], expected[field])
 
 
 def test_read_write_single_scan(e57_path, temp_e57_write):

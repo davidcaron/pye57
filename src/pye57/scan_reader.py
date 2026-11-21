@@ -7,30 +7,45 @@ from pye57 import libe57
 from pye57.scan_header import ScanHeader
 from pye57.utils import convert_spherical_to_cartesian, get_fields
 
+# Chunk size used when the caller doesn't choose one: about 40 MB of buffers
+# with every supported field.
+DEFAULT_POINTS_PER_CHUNK = 2**20
+
+# libE57Format corrupts a buffered read whose capacity is 2**32 or more points
+# (https://github.com/davidcaron/pye57/issues/126). Chunk sizes are capped well below that.
+MAX_POINTS_PER_CHUNK = 2**31
+
 
 class ScanRawReader:
     """Streams raw point data from a single E57 scan in chunks.
 
     Wraps a libE57 CompressedVectorReader so that very large scans can be read
     without allocating arrays for every point at once.
+
+    The reader holds a reference to its `E57`, so the file stays open as long as
+    the reader is in use. Closing the `E57` closes its readers.
     """
 
     def __init__(
         self,
-        scan_node,
-        image_file,
-        points_per_chunk: int,
+        e57,
+        index: int,
+        points_per_chunk: int = DEFAULT_POINTS_PER_CHUNK,
         ignore_unsupported_fields: bool = False,
         fields: Optional[List[str]] = None,
     ):
         _check_points_per_chunk(points_per_chunk)
-        self._scan_node = scan_node
-        self._image_file = image_file
-        self._points_per_chunk = points_per_chunk
+        self._e57 = e57
+        self._scan_node = e57.data3d[index]
+        self._image_file = e57.image_file
+        self._points_per_chunk = _clamp_points_per_chunk(
+            points_per_chunk, self._scan_node["points"].childCount()
+        )
         self._ignore_unsupported_fields = ignore_unsupported_fields
         self._fields = fields
         self._reader = None
         self._closed = False
+        e57._readers.add(self)
 
     @property
     def is_open(self) -> bool:
@@ -46,6 +61,8 @@ class ScanRawReader:
     def _next_chunk(self) -> Optional[Dict]:
         # Returns views into the reader's buffers, which the next read overwrites.
         if self._closed:
+            if not self._image_file.isOpen():
+                raise ValueError("I/O operation on closed E57 file")
             raise ValueError("read() called on a closed ScanRawReader")
         if self._reader is None:
             self._open_reader()
@@ -122,9 +139,9 @@ class ScanReader:
     
     def __init__(
         self,
-        scan_node,
-        image_file,
-        points_per_chunk: int,
+        e57,
+        index: int,
+        points_per_chunk: int = DEFAULT_POINTS_PER_CHUNK,
         *,
         intensity: bool = False,
         colors: bool = False,
@@ -139,7 +156,7 @@ class ScanReader:
         )
 
         _check_points_per_chunk(points_per_chunk)
-        header = ScanHeader(scan_node)
+        header = ScanHeader(e57.data3d[index])
         coordinate_system = header.get_coordinate_system(COORDINATE_SYSTEMS)
         if coordinate_system is COORDINATE_SYSTEMS.CARTESIAN:
             self._is_spherical = False
@@ -179,7 +196,7 @@ class ScanReader:
             self._rotation_matrix = None
             self._translation = None
 
-        self._raw = ScanRawReader(scan_node, image_file, points_per_chunk, fields=fields)
+        self._raw = ScanRawReader(e57, index, points_per_chunk, fields=fields)
 
     @property
     def is_open(self) -> bool:
@@ -289,3 +306,12 @@ def _check_points_per_chunk(points_per_chunk) -> None:
         or points_per_chunk < 1
     ):
         raise ValueError("points_per_chunk must be a positive integer, got %r" % (points_per_chunk,))
+
+
+def _clamp_points_per_chunk(points_per_chunk: int, point_count: int) -> int:
+    """Never allocate buffers bigger than the scan, or big enough to hit issue #126.
+
+    Chunks are documented as holding *up to* `points_per_chunk` points, so this
+    doesn't change what callers get. The floor of 1 keeps empty scans readable.
+    """
+    return max(1, min(int(points_per_chunk), point_count, MAX_POINTS_PER_CHUNK))
