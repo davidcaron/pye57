@@ -1,5 +1,6 @@
 import uuid
 import os
+import weakref
 from typing import Dict
 from enum import Enum
 
@@ -9,7 +10,12 @@ from pyquaternion import Quaternion
 from pye57.__version__ import __version__
 from pye57 import libe57
 from pye57 import ScanHeader
-from pye57.scan_reader import ScanRawReader, ScanReader, _read_all_chunks
+from pye57.scan_reader import (
+    DEFAULT_POINTS_PER_CHUNK,
+    ScanRawReader,
+    ScanReader,
+    _read_all_chunks,
+)
 
 try:
     from exceptions import WindowsError
@@ -50,11 +56,7 @@ SUPPORTED_POINT_FIELDS = {
 # libE57Format corrupts a buffered read whose capacity is 2**32 or more points
 # (https://github.com/davidcaron/pye57/issues/126), so read_scan and read_scan_raw
 # read through a buffer of at most this many points and copy each chunk into place.
-FULL_READ_CHUNK_SIZE = 2**20
-
-
-def _full_read_chunk_size(point_count):
-    return max(1, min(point_count, FULL_READ_CHUNK_SIZE))
+FULL_READ_CHUNK_SIZE = DEFAULT_POINTS_PER_CHUNK
 
 
 class E57:
@@ -62,6 +64,8 @@ class E57:
         if mode not in "rw":
             raise ValueError("Only 'r' and 'w' modes are supported")
         self.path = path
+        # Open chunked readers, closed by close() before the file is.
+        self._readers = weakref.WeakSet()
         try:
             self.image_file = libe57.ImageFile(path, mode)
             if mode == "w":
@@ -84,6 +88,8 @@ class E57:
         self.close()
 
     def close(self):
+        for reader in list(getattr(self, "_readers", ())):
+            reader.close()
         if hasattr(self, "image_file"):
             self.image_file.close()
 
@@ -147,26 +153,33 @@ class E57:
 
     def read_scan_raw(self, index, ignore_unsupported_fields=False) -> Dict:
         point_count = self.get_header(index).point_count
-        reader = self.open_scan_raw(index, _full_read_chunk_size(point_count), ignore_unsupported_fields)
+        reader = self.open_scan_raw(index, ignore_unsupported_fields,
+                                    points_per_chunk=FULL_READ_CHUNK_SIZE)
         return _read_all_chunks(reader, point_count)
 
-    def open_scan_raw(self, index, points_per_chunk, ignore_unsupported_fields=False) -> ScanRawReader:
+    def open_scan_raw(self,
+                      index,
+                      ignore_unsupported_fields=False,
+                      *,
+                      points_per_chunk=DEFAULT_POINTS_PER_CHUNK) -> ScanRawReader:
         """Open a scan for chunked reading of raw point data.
 
+        Takes the same arguments as `read_scan_raw`, plus `points_per_chunk`.
         Returns a context-managed reader that yields one chunk at a time. Each chunk
         is a dict mapping field name (e.g. "cartesianX") to a 1-D numpy array; all
         arrays in a given chunk have the same length, up to `points_per_chunk`.
         Concatenated, the chunks are equivalent to `read_scan_raw(index)`.
 
+        `points_per_chunk` is capped at the scan's point count, so oversized values
+        don't allocate oversized buffers.
+
+        The reader keeps this E57 open while it is in use. Closing the E57 closes
+        the reader; reading from it afterwards raises ValueError.
+
         Use `pye57.concatenate_chunks(chunks)` to assemble a list of chunks into a
         single dict-of-arrays.
         """
-        return ScanRawReader(
-            self.data3d[index],
-            self.image_file,
-            points_per_chunk,
-            ignore_unsupported_fields,
-        )
+        return ScanRawReader(self, index, points_per_chunk, ignore_unsupported_fields)
 
     def scan_position(self, index):
         pt = np.array([[0, 0, 0]])
@@ -188,38 +201,44 @@ class E57:
                   ignore_missing_fields=False) -> Dict:
         point_count = self.get_header(index).point_count
         reader = self.open_scan(index,
-                                _full_read_chunk_size(point_count),
                                 intensity=intensity,
                                 colors=colors,
                                 row_column=row_column,
                                 transform=transform,
-                                ignore_missing_fields=ignore_missing_fields)
+                                ignore_missing_fields=ignore_missing_fields,
+                                points_per_chunk=FULL_READ_CHUNK_SIZE)
         return _read_all_chunks(reader, point_count)
 
     def open_scan(self,
                   index,
-                  points_per_chunk,
                   *,
                   intensity=False,
                   colors=False,
                   row_column=False,
                   transform=True,
-                  ignore_missing_fields=False) -> ScanReader:
+                  ignore_missing_fields=False,
+                  points_per_chunk=DEFAULT_POINTS_PER_CHUNK) -> ScanReader:
         """Open a scan for chunked reading of transformed point data.
 
-        Mirrors the semantics of `read_scan` (validState filtering, optional
-        spherical-to-cartesian conversion, optional pose transform), but yields
-        one chunk at a time. Each chunk is a dict mapping field name to a 1-D
-        numpy array; all arrays in a given chunk have the same length, which is
-        at most `points_per_chunk` and may be smaller because invalid points are
-        filtered out per chunk.
+        Takes the same arguments as `read_scan`, plus `points_per_chunk`, and
+        mirrors its semantics (validState filtering, optional spherical-to-cartesian
+        conversion, optional pose transform), but yields one chunk at a time. Each
+        chunk is a dict mapping field name to a 1-D numpy array; all arrays in a
+        given chunk have the same length, which is at most `points_per_chunk` and
+        may be smaller because invalid points are filtered out per chunk.
+
+        `points_per_chunk` is capped at the scan's point count, so oversized values
+        don't allocate oversized buffers.
+
+        The reader keeps this E57 open while it is in use. Closing the E57 closes
+        the reader; reading from it afterwards raises ValueError.
 
         Use `pye57.concatenate_chunks(chunks)` to assemble a list of chunks into a
         single dict-of-arrays equivalent to `read_scan(index, ...)`.
         """
         return ScanReader(
-            self.data3d[index],
-            self.image_file,
+            self,
+            index,
             points_per_chunk,
             intensity=intensity,
             colors=colors,
