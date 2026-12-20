@@ -89,6 +89,10 @@ jobs:
           # cibuildwheel 4.0 runs delvewheel by default on Windows, which can't find the
           # xerces-c DLL; setup.py already bundles it into the wheel, so skip the repair.
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: ""
+          # Drop the debug info from the Linux wheels: the extension gets -g from the manylinux
+          # Python's build flags and Xerces-C from autoconf's default CXXFLAGS. The Windows and
+          # macOS binaries carry none.
+          CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --strip -w {dest_dir} {wheel}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
