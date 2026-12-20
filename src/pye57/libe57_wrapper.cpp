@@ -8,7 +8,10 @@
 #include <E57Version.h>
 #include <ASTMVersion.h>
 #include <sstream>
+#include <mutex>
 #include <string.h>
+
+#include <xercesc/util/PlatformUtils.hpp>
 
 namespace py = pybind11;
 using namespace pybind11::literals;
@@ -16,6 +19,21 @@ using namespace pybind11::literals;
 using namespace e57;
 
 PYBIND11_MAKE_OPAQUE(std::vector<SourceDestBuffer>);
+
+// libE57Format calls XMLPlatformUtils::Initialize()/Terminate() and parses XML
+// every time a file is opened, and neither is thread safe. Serialise file opens
+// with one process-wide mutex, and pin Xerces with one extra Initialize() at
+// import so its reference count never drops to zero between opens.
+static std::mutex &xml_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+static ImageFile open_image_file(const std::string &fname, const std::string &mode, int checksumPolicy) {
+    py::gil_scoped_release nogil;  // release the GIL before blocking on the mutex
+    std::lock_guard<std::mutex> lock(xml_mutex());
+    return ImageFile(fname, mode, checksumPolicy);
+}
 
 auto cast_node (Node &n) {
     NodeType type = n.type();
@@ -38,6 +56,10 @@ auto cast_node (Node &n) {
 }
 
 PYBIND11_MODULE(libe57, m) {
+    {
+        std::lock_guard<std::mutex> lock(xml_mutex());
+        xercesc::XMLPlatformUtils::Initialize();  // pinned for the process lifetime
+    }
     m.doc() = "E57 reader/writer for python.";
 
     static py::exception<E57Exception> exc(m, "E57Exception");
@@ -500,7 +522,7 @@ PYBIND11_MODULE(libe57, m) {
     });
 
     py::class_<ImageFile> (m, "ImageFile")
-    .def(py::init<const std::string &, const std::string &, int>(), "fname"_a, "mode"_a, "checksumPolicy"_a=CHECKSUM_POLICY_ALL)
+    .def(py::init(&open_image_file), "fname"_a, "mode"_a, "checksumPolicy"_a=CHECKSUM_POLICY_ALL)
     .def("root", &ImageFile::root)
     .def("close", &ImageFile::close)
     .def("cancel", &ImageFile::cancel)
