@@ -8,7 +8,10 @@
 #include <E57Version.h>
 #include <ASTMVersion.h>
 #include <sstream>
+#include <algorithm>
+#include <condition_variable>
 #include <mutex>
+#include <vector>
 #include <string.h>
 
 #include <xercesc/util/PlatformUtils.hpp>
@@ -33,6 +36,78 @@ static ImageFile open_image_file(const std::string &fname, const std::string &mo
     py::gil_scoped_release nogil;  // release the GIL before blocking on the mutex
     std::lock_guard<std::mutex> lock(xml_mutex());
     return ImageFile(fname, mode, checksumPolicy);
+}
+
+// While E57.read_scan / read_scan_raw decode with the GIL released, their reader
+// stays open, and libE57Format allows only one open reader per ImageFile. Before
+// reads released the GIL, a reader opened from another thread could never see
+// that window. To keep that behaviour, CompressedVectorNode.reader() waits until
+// no _read_points call is decoding the same file. The gate is only ever taken
+// with the GIL released, so it cannot deadlock against the GIL.
+struct ReadGate {
+    std::mutex m;
+    std::condition_variable cv;
+    std::vector<ImageFile> busy;
+
+    bool is_busy(const ImageFile &imf) {
+        return std::find(busy.begin(), busy.end(), imf) != busy.end();
+    }
+};
+
+static ReadGate &read_gate() {
+    static ReadGate gate;
+    return gate;
+}
+
+static CompressedVectorReader open_reader(CompressedVectorNode &node, std::vector<SourceDestBuffer> &dbufs) {
+    // Called with the GIL held. The gate mutex is never held by a thread waiting
+    // for the GIL, so taking it here cannot deadlock. The reader is created with
+    // the GIL held and returned without releasing it, exactly as before.
+    ReadGate &gate = read_gate();
+    ImageFile imf = node.destImageFile();
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(gate.m);
+            if (!gate.is_busy(imf)) {
+                return node.reader(dbufs);
+            }
+        }
+        // A high-level read is decoding this file: wait for it without the GIL.
+        py::gil_scoped_release nogil;
+        std::unique_lock<std::mutex> lock(gate.m);
+        gate.cv.wait(lock, [&] { return !gate.is_busy(imf); });
+    }
+}
+
+static unsigned read_points(CompressedVectorNode &node, std::vector<SourceDestBuffer> &dbufs) {
+    py::gil_scoped_release nogil;
+    ReadGate &gate = read_gate();
+    ImageFile imf = node.destImageFile();
+    {
+        std::unique_lock<std::mutex> lock(gate.m);
+        gate.cv.wait(lock, [&] { return !gate.is_busy(imf); });
+        gate.busy.push_back(imf);
+    }
+    struct Release {
+        ReadGate &gate;
+        ImageFile &imf;
+        ~Release() {
+            {
+                std::lock_guard<std::mutex> lock(gate.m);
+                gate.busy.erase(std::find(gate.busy.begin(), gate.busy.end(), imf));
+            }
+            gate.cv.notify_all();
+        }
+    } release{gate, imf};
+    // Create the reader with the GIL held, so it cannot open while another
+    // thread's reader is open, exactly as before; only the decode runs without it.
+    CompressedVectorReader reader = [&] {
+        py::gil_scoped_acquire gil;
+        return node.reader(dbufs);
+    }();
+    unsigned count = reader.read();
+    reader.close();
+    return count;
 }
 
 auto cast_node (Node &n) {
@@ -378,7 +453,14 @@ PYBIND11_MODULE(libe57, m) {
     cls_CompressedVectorNode.def("prototype", &CompressedVectorNode::prototype);
     cls_CompressedVectorNode.def("codecs", &CompressedVectorNode::codecs);
     cls_CompressedVectorNode.def("writer", &CompressedVectorNode::writer, "sbufs"_a);
-    cls_CompressedVectorNode.def("reader", &CompressedVectorNode::reader, "dbufs"_a);
+    cls_CompressedVectorNode.def("reader", &open_reader, "dbufs"_a);
+
+    // Private helper for E57.read_scan / read_scan_raw: open a reader, decode with
+    // the GIL released, close. libE57Format allows one open reader per ImageFile
+    // and all readers share one file handle; the read gate and E57's lock keep
+    // calls on one file from overlapping. The public CompressedVectorReader.read()
+    // keeps the GIL, as before.
+    m.def("_read_points", &read_points, "node"_a, "dbufs"_a);
     cls_CompressedVectorNode.def(py::init<const e57::Node &>(), "n"_a);
     cls_CompressedVectorNode.def("isRoot", &CompressedVectorNode::isRoot);
     cls_CompressedVectorNode.def("parent", &CompressedVectorNode::parent);
