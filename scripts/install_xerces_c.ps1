@@ -2,12 +2,12 @@
 $ErrorActionPreference = "Stop"
 
 $XERCES_MAJOR = 3
-$XERCES_MINOR = 2
-$XERCES_PATCH = 5
+$XERCES_MINOR = 3
+$XERCES_PATCH = 0
 
 $XERCES_VERSION = "$XERCES_MAJOR.$XERCES_MINOR.$XERCES_PATCH"
 # SHA-256 of the GitHub tag archive below; update together with the version.
-$XERCES_SHA256 = "4042f6f11c9eba745dc0e5f8035d98b442097ee4efc69e4853410e4737a987f8"
+$XERCES_SHA256 = "0f28ea2d7a0a3824d326c8bc4be26a3bb01dde289663beb6f15b241f80cbd3ae"
 $XSD_BUILD_AREA = "$env:TEMP/build_xerces_c"
 $INSTALL_PREFIX = "$env:TEMP/xerces_c"
 
