@@ -52,16 +52,16 @@ if platform.system() == "Windows":
         library_dirs.append(str(xerces_dir / "lib"))
         include_dirs.append(str(xerces_dir / "include"))
         # include xerces-c dll in the package
-        shutil.copy2(xerces_dir / "bin" / "xerces-c_3_2.dll", HERE / "src" / "pye57")
-        package_data.append("xerces-c_3_2.dll")
+        shutil.copy2(xerces_dir / "bin" / "xerces-c_3_3.dll", HERE / "src" / "pye57")
+        package_data.append("xerces-c_3_3.dll")
 elif platform.system() == "Darwin":
     xerces_dir = Path("/usr/local/")
     if xerces_dir.exists():
         # include xerces-c dylib in the package
-        shutil.copy2(xerces_dir / "lib" / "libxerces-c-3.2.dylib", HERE / "src" / "pye57")
+        shutil.copy2(xerces_dir / "lib" / "libxerces-c-3.3.dylib", HERE / "src" / "pye57")
         library_dirs.append(str(xerces_dir / "lib"))
         include_dirs.append(str(xerces_dir / "include"))
-        package_data.append("libxerces-c-3.2.dylib")
+        package_data.append("libxerces-c-3.3.dylib")
     libraries.append("xerces-c")
     extra_link_args = [
         f"-Wl,-rpath,@loader_path",
