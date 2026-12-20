@@ -2,6 +2,7 @@ import gc
 import os
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -92,6 +93,47 @@ def test_low_level_reader_alongside_read_scan_raw_on_shared_e57():
                     np.testing.assert_array_equal(data[field], expected[field])
 
         run_threads(work)
+
+
+def test_read_scan_raw_waits_for_another_threads_low_level_reader():
+    # Another thread holds a low-level reader open (as if it were pre-empted
+    # between reader() and read()). read_scan_raw waits for it instead of failing.
+    with pye57.E57(FILES[0]) as e:
+        expected = e.read_scan_raw(0)
+        opened, release = threading.Event(), threading.Event()
+
+        def hold_reader():
+            header = e.get_header(0)
+            data, buffers = e.make_buffers(sorted(expected), header.point_count)
+            reader = header.points.reader(buffers)
+            opened.set()
+            release.wait()
+            reader.read()
+            del reader
+
+        t = threading.Thread(target=hold_reader)
+        t.start()
+        assert opened.wait(5)
+        threading.Timer(0.3, release.set).start()
+        try:
+            got = e.read_scan_raw(0)
+        finally:
+            release.set()
+            t.join()
+        for field in expected:
+            np.testing.assert_array_equal(got[field], expected[field])
+
+
+def test_read_scan_raw_with_own_open_low_level_reader_raises_immediately():
+    with pye57.E57(FILES[0]) as e:
+        header = e.get_header(0)
+        _, buffers = e.make_buffers(["cartesianX"], header.point_count)
+        reader = header.points.reader(buffers)
+        start = time.monotonic()
+        with pytest.raises(pye57.libe57.E57Exception, match="ErrorTooManyReaders"):
+            e.read_scan_raw(0)
+        assert time.monotonic() - start < 2
+        del reader
 
 
 def test_parallel_writes_to_separate_files_round_trip(tmp_path):

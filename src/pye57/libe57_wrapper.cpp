@@ -9,8 +9,13 @@
 #include <ASTMVersion.h>
 #include <sstream>
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <thread>
+#include <utility>
 #include <vector>
 #include <string.h>
 
@@ -38,19 +43,36 @@ static ImageFile open_image_file(const std::string &fname, const std::string &mo
     return ImageFile(fname, mode, checksumPolicy);
 }
 
-// While E57.read_scan / read_scan_raw decode with the GIL released, their reader
-// stays open, and libE57Format allows only one open reader per ImageFile. Before
-// reads released the GIL, a reader opened from another thread could never see
-// that window. To keep that behaviour, CompressedVectorNode.reader() waits until
-// no _read_points call is decoding the same file. The gate is only ever taken
-// with the GIL released, so it cannot deadlock against the GIL.
+// libE57Format allows only one open CompressedVectorReader per ImageFile.
+// E57.read_scan / read_scan_raw (via _read_points) keep their reader open while
+// they decode with the GIL released, so readers from different threads can now
+// meet where, before, holding the GIL made that rare. The ReadGate keeps the old
+// behaviour while letting reads run in parallel:
+//
+// - CompressedVectorNode.reader() (low-level API) waits while a _read_points call
+//   is decoding the same file, instead of failing with ErrorTooManyReaders.
+// - _read_points waits up to kReaderWaitTimeout for low-level readers that other
+//   threads have open on the same file to close, then raises ErrorTooManyReaders
+//   as before. If the calling thread itself holds one, it raises at once, as before.
+//
+// The gate mutex is never held by a thread that is waiting for the GIL, so taking
+// it with or without the GIL cannot deadlock.
+static constexpr std::chrono::seconds kReaderWaitTimeout{10};
+
 struct ReadGate {
     std::mutex m;
     std::condition_variable cv;
-    std::vector<ImageFile> busy;
+    std::vector<ImageFile> busy;                                     // files _read_points is using
+    std::vector<std::pair<ImageFile, std::thread::id>> low_level;    // open low-level readers
 
-    bool is_busy(const ImageFile &imf) {
+    bool is_busy(const ImageFile &imf) const {
         return std::find(busy.begin(), busy.end(), imf) != busy.end();
+    }
+    bool has_low_level(const ImageFile &imf, bool mine) const {
+        const auto me = std::this_thread::get_id();
+        return std::any_of(low_level.begin(), low_level.end(), [&](const auto &entry) {
+            return entry.first == imf && (entry.second == me) == mine;
+        });
     }
 };
 
@@ -59,17 +81,59 @@ static ReadGate &read_gate() {
     return gate;
 }
 
-static CompressedVectorReader open_reader(CompressedVectorNode &node, std::vector<SourceDestBuffer> &dbufs) {
-    // Called with the GIL held. The gate mutex is never held by a thread waiting
-    // for the GIL, so taking it here cannot deadlock. The reader is created with
-    // the GIL held and returned without releasing it, exactly as before.
+// A low-level reader that unregisters from the gate once it is closed or destroyed.
+struct TrackedReader : CompressedVectorReader {
+    ImageFile imf;
+    std::thread::id owner = std::this_thread::get_id();
+    bool tracked = true;
+
+    TrackedReader(const CompressedVectorReader &reader, const ImageFile &file)
+        : CompressedVectorReader(reader), imf(file) {}
+    TrackedReader(const TrackedReader &) = delete;
+    TrackedReader &operator=(const TrackedReader &) = delete;
+
+    void untrack() {
+        if (!tracked) {
+            return;
+        }
+        tracked = false;
+        ReadGate &gate = read_gate();
+        {
+            std::lock_guard<std::mutex> lock(gate.m);
+            auto it = std::find(gate.low_level.begin(), gate.low_level.end(), std::make_pair(imf, owner));
+            if (it != gate.low_level.end()) {
+                gate.low_level.erase(it);
+            }
+        }
+        gate.cv.notify_all();
+    }
+
+    ~TrackedReader() {
+        if (tracked) {
+            try {
+                if (isOpen()) {
+                    close();  // release the file's reader slot before waking waiters
+                }
+            } catch (...) {
+            }
+            untrack();
+        }
+    }
+};
+
+static std::unique_ptr<TrackedReader> open_reader(CompressedVectorNode &node, std::vector<SourceDestBuffer> &dbufs) {
+    // Called with the GIL held; the reader is created with the GIL held, as before.
     ReadGate &gate = read_gate();
     ImageFile imf = node.destImageFile();
     for (;;) {
         {
             std::lock_guard<std::mutex> lock(gate.m);
-            if (!gate.is_busy(imf)) {
-                return node.reader(dbufs);
+            // A thread that already has a reader on this file gets libE57Format's
+            // own answer at once, as before, rather than waiting.
+            if (!gate.is_busy(imf) || gate.has_low_level(imf, true)) {
+                auto reader = std::make_unique<TrackedReader>(node.reader(dbufs), imf);
+                gate.low_level.emplace_back(imf, reader->owner);
+                return reader;
             }
         }
         // A high-level read is decoding this file: wait for it without the GIL.
@@ -99,14 +163,29 @@ static unsigned read_points(CompressedVectorNode &node, std::vector<SourceDestBu
             gate.cv.notify_all();
         }
     } release{gate, imf};
-    // Create the reader with the GIL held, so it cannot open while another
-    // thread's reader is open, exactly as before; only the decode runs without it.
-    CompressedVectorReader reader = [&] {
-        py::gil_scoped_acquire gil;
-        return node.reader(dbufs);
-    }();
-    unsigned count = reader.read();
-    reader.close();
+
+    const auto deadline = std::chrono::steady_clock::now() + kReaderWaitTimeout;
+    std::optional<CompressedVectorReader> reader;
+    while (!reader) {
+        try {
+            // Create the reader with the GIL held, as before; only the decode runs without it.
+            py::gil_scoped_acquire gil;
+            reader.emplace(node.reader(dbufs));
+        } catch (const E57Exception &ex) {
+            if (ex.errorCode() != ErrorTooManyReaders) {
+                throw;
+            }
+            std::unique_lock<std::mutex> lock(gate.m);
+            if (gate.has_low_level(imf, true) || !gate.has_low_level(imf, false)) {
+                throw;  // our own reader, or not a low-level one we can wait for
+            }
+            if (!gate.cv.wait_until(lock, deadline, [&] { return !gate.has_low_level(imf, false); })) {
+                throw;  // still open after kReaderWaitTimeout
+            }
+        }
+    }
+    unsigned count = reader->read();
+    reader->close();
     return count;
 }
 
@@ -425,15 +504,16 @@ PYBIND11_MODULE(libe57, m) {
         return "<SourceDestBuffer '" + bf.pathName() + "'>";
     });
 
-    py::class_<CompressedVectorReader> cls_CompressedVectorReader(m, "CompressedVectorReader");
-    cls_CompressedVectorReader.def("read", (unsigned (CompressedVectorReader::*)(void)) &CompressedVectorReader::read);
-    cls_CompressedVectorReader.def("read", (unsigned (CompressedVectorReader::*)(std::vector<SourceDestBuffer> &)) &CompressedVectorReader::read, "dbufs"_a);
-    cls_CompressedVectorReader.def("seek", &CompressedVectorReader::seek, "recordNumber"_a);
-    cls_CompressedVectorReader.def("close", &CompressedVectorReader::close);
-    cls_CompressedVectorReader.def("isOpen", &CompressedVectorReader::isOpen);
-    cls_CompressedVectorReader.def("compressedVectorNode", &CompressedVectorReader::compressedVectorNode);
-    cls_CompressedVectorReader.def("checkInvariant", &CompressedVectorReader::checkInvariant, "doRecurse"_a=true);
-    cls_CompressedVectorReader.def("__del__", [](CompressedVectorReader &r) { r.close(); });
+    // Exposed as CompressedVectorReader; TrackedReader only adds bookkeeping for the read gate.
+    py::class_<TrackedReader> cls_CompressedVectorReader(m, "CompressedVectorReader");
+    cls_CompressedVectorReader.def("read", [](TrackedReader &r) { return r.read(); });
+    cls_CompressedVectorReader.def("read", [](TrackedReader &r, std::vector<SourceDestBuffer> &dbufs) { return r.read(dbufs); }, "dbufs"_a);
+    cls_CompressedVectorReader.def("seek", [](TrackedReader &r, int64_t recordNumber) { r.seek(recordNumber); }, "recordNumber"_a);
+    cls_CompressedVectorReader.def("close", [](TrackedReader &r) { r.close(); r.untrack(); });
+    cls_CompressedVectorReader.def("isOpen", [](TrackedReader &r) { return r.isOpen(); });
+    cls_CompressedVectorReader.def("compressedVectorNode", [](TrackedReader &r) { return r.compressedVectorNode(); });
+    cls_CompressedVectorReader.def("checkInvariant", [](TrackedReader &r, bool doRecurse) { r.checkInvariant(doRecurse); }, "doRecurse"_a=true);
+    cls_CompressedVectorReader.def("__del__", [](TrackedReader &r) { r.close(); r.untrack(); });
 
     py::class_<CompressedVectorWriter> cls_CompressedVectorWriter(m, "CompressedVectorWriter");
     cls_CompressedVectorWriter.def("write", (void (CompressedVectorWriter::*)(const size_t)) &CompressedVectorWriter::write, "requestedRecordCount"_a);
