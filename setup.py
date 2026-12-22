@@ -109,7 +109,9 @@ class BuildExt(build_ext):
             opts.append("/DWINDOWS")
             opts.append("/DE57_ENABLE_DIAGNOSTIC_OUTPUT")
         for ext in self.extensions:
-            ext.extra_compile_args = opts
+            # Append, so pybind11's own flags survive: -g0 and -fvisibility=hidden on
+            # Unix, /EHsc and /bigobj on MSVC.
+            ext.extra_compile_args = [*ext.extra_compile_args, *opts]
 
         export_header_path.touch()
         try:
