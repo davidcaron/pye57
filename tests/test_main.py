@@ -242,6 +242,16 @@ def test_read_header_spherical(e57_spherical_path):
     assert headers[0].pretty_print()
 
 
+@pytest.mark.parametrize("path_fixture, node_type", [("e57_path", libe57.FloatNode),
+                                                     ("e57_spherical_path", libe57.ScaledIntegerNode)])
+def test_intensity_limits(path_fixture, node_type, request):
+    e57 = pye57.E57(request.getfixturevalue(path_fixture))
+    header = e57.get_header(0)
+    assert isinstance(header.intensityLimits["intensityMinimum"], node_type)
+    assert header.intensityMinimum == pytest.approx(0)
+    assert header.intensityMaximum == pytest.approx(1)
+
+
 def test_read_xyz_spherical(e57_spherical_path):
     e57 = pye57.E57(e57_spherical_path)
     xyz = e57.read_scan(0)
