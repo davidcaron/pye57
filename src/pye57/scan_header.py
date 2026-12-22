@@ -4,6 +4,14 @@ from pyquaternion import Quaternion
 from pye57 import libe57
 from pye57.utils import get_fields, get_node
 
+
+def _limit_value(node):
+    """Value of a limit, which the E57 standard lets a file store as an Integer, a ScaledInteger or a Float."""
+    if isinstance(node, libe57.ScaledIntegerNode):
+        return node.scaledValue()
+    return node.value()
+
+
 class ScanHeader:
     """Provides summary statistics for an individual lidar scan in an E57 file.
 
@@ -128,11 +136,11 @@ class ScanHeader:
 
     @property
     def intensityMinimum(self):
-        return self.intensityLimits["intensityMinimum"].value()
+        return _limit_value(self.intensityLimits["intensityMinimum"])
 
     @property
     def intensityMaximum(self):
-        return self.intensityLimits["intensityMaximum"].value()
+        return _limit_value(self.intensityLimits["intensityMaximum"])
 
     @property
     def cartesianBounds(self):
