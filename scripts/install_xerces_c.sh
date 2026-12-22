@@ -33,6 +33,9 @@ echo "Extract Xerces-C..."
 tar xzf xerces-c-${XERCES_VERSION}.tar.gz
 cd xerces-c-${XERCES_VERSION}
 
+# CFLAGS/CXXFLAGS replace autoconf's default "-g -O2": without them the Linux
+# libxerces-c carries ~20 MB of debug info into the wheel.
+
 # Check the operating system and install dependencies accordingly
 if [[ "$(uname)" == "Darwin" ]]; then
     echo "Installing dependencies on macOS..."
@@ -40,7 +43,7 @@ if [[ "$(uname)" == "Darwin" ]]; then
     echo "Generate configure script using autoreconf..."
     autoreconf -i
     echo "Configure Xerces-C for macOS..."
-    ./configure --prefix=/usr/local --enable-static
+    ./configure --prefix=/usr/local --enable-static CFLAGS="-O2" CXXFLAGS="-O2"
     echo "Build Xerces-C..."
     make -j"${JOBS}"
     echo "Install Xerces-C..."
@@ -48,7 +51,7 @@ if [[ "$(uname)" == "Darwin" ]]; then
 else
     echo "Installing dependencies on Linux..."
     ./reconf
-    ./configure
+    ./configure CFLAGS="-O2" CXXFLAGS="-O2"
     echo "Build Xerces-C..."
     make -j"${JOBS}"
     echo "Install Xerces-C..."
