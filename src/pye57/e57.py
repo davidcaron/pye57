@@ -1,3 +1,5 @@
+import functools
+import threading
 import uuid
 import os
 from typing import Dict
@@ -48,8 +50,24 @@ SUPPORTED_POINT_FIELDS = {
 }
 
 
+def _locked(method):
+    """Serialise calls on one E57 object.
+
+    libE57Format allows a single open CompressedVectorReader per ImageFile and
+    all readers share one file handle, so reads on the same object must not
+    overlap once the GIL is released during decoding.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class E57:
     def __init__(self, path, mode="r"):
+        # set first: __del__ calls close(), which needs the lock even if __init__ fails
+        self._lock = threading.RLock()
         if mode not in "rw":
             raise ValueError("Only 'r' and 'w' modes are supported")
         self.path = path
@@ -74,6 +92,7 @@ class E57:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
 
+    @_locked
     def close(self):
         if hasattr(self, "image_file"):
             self.image_file.close()
@@ -136,6 +155,7 @@ class E57:
             buffers.append(b)
         return data, buffers
 
+    @_locked
     def read_scan_raw(self, index, ignore_unsupported_fields=False) -> Dict:
         header = self.get_header(index)
         supported_point_fields = []
@@ -156,7 +176,7 @@ class E57:
             data[field] = np_array
             buffers.append(buffer)
 
-        header.points.reader(buffers).read()
+        libe57._read_points(header.points, buffers)
 
         return data
 
@@ -170,6 +190,7 @@ class E57:
         rotation_matrix = Quaternion(rotation).rotation_matrix
         return (np.dot(rotation_matrix, points.T) + translation.reshape(3, 1)).T
 
+    @_locked
     def read_scan(self,
                   index,
                   *,
@@ -208,7 +229,7 @@ class E57:
                                      "Consider using 'ignore_missing_fields' to skip it." % field)
 
         data, buffers = self.make_buffers(fields, n_points)
-        header.points.reader(buffers).read()
+        libe57._read_points(header.points, buffers)
 
         if validState in data:
             valid = ~data[validState].astype("?")
@@ -233,6 +254,7 @@ class E57:
             data["cartesianZ"] = xyz[:, 2]
         return data
 
+    @_locked
     def write_scan_raw(self, data: Dict, *, name=None, rotation=None, translation=None, scan_header=None):
         for field in data.keys():
             if field not in SUPPORTED_POINT_FIELDS:
