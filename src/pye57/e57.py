@@ -197,7 +197,8 @@ class E57:
         if row_column:
             fields.append("rowIndex")
             fields.append("columnIndex")
-        fields.append(validState)
+        if validState in header.point_fields:
+            fields.append(validState)
 
         for field in fields[:]:
             if field not in header.point_fields:
