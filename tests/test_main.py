@@ -335,6 +335,18 @@ def test_read_color_absent(e57_path):
         data = e57.read_scan(0, colors=True)
 
 
+def test_read_scan_without_invalid_state(temp_e57_write):
+    points = np.arange(30.0).reshape(10, 3)
+    data = {name: points[:, i] for i, name in enumerate(["cartesianX", "cartesianY", "cartesianZ"])}
+    with pye57.E57(temp_e57_write, mode="w") as f:
+        f.write_scan_raw(data)
+    with pye57.E57(temp_e57_write) as f:
+        read = f.read_scan(0)
+    assert sorted(read) == sorted(data)
+    for name, values in data.items():
+        np.testing.assert_array_equal(read[name], values)
+
+
 def test_scan_position(e57_path):
     e57 = pye57.E57(e57_path)
     assert np.allclose(e57.scan_position(3), np.array([[3.01323456e+05, 5.04260184e+06, 1.56040279e+01]]))
