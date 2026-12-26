@@ -115,7 +115,11 @@ To get xerces-c, you can either build from source or if you're using conda:
 
 ### Dependencies on MacOS
 
-To get xerces-c, run:
+To get xerces-c for a local build on Apple silicon, use Homebrew:
+
+`brew install xerces-c`
+
+To build it from source into `/usr/local` instead, and have it bundled into the wheel, run:
 
 `bash ./scripts/install_xerces_c.sh`
 

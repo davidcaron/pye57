@@ -56,12 +56,20 @@ if platform.system() == "Windows":
         package_data.append("xerces-c_3_3.dll")
 elif platform.system() == "Darwin":
     xerces_dir = Path("/usr/local/")
-    if xerces_dir.exists():
+    xerces_dylib = xerces_dir / "lib" / "libxerces-c-3.3.dylib"
+    # Homebrew on Apple silicon installs outside /usr/local
+    homebrew_xerces_dir = Path(os.environ.get("HOMEBREW_PREFIX", "/opt/homebrew")) / "opt" / "xerces-c"
+    if xerces_dylib.exists():
         # include xerces-c dylib in the package
-        shutil.copy2(xerces_dir / "lib" / "libxerces-c-3.3.dylib", HERE / "src" / "pye57")
+        shutil.copy2(xerces_dylib, HERE / "src" / "pye57")
         library_dirs.append(str(xerces_dir / "lib"))
         include_dirs.append(str(xerces_dir / "include"))
-        package_data.append("libxerces-c-3.3.dylib")
+        package_data.append(xerces_dylib.name)
+    elif homebrew_xerces_dir.exists():
+        # Local builds: link to Homebrew's copy in place. Its install name is an
+        # absolute path, so a bundled copy would never be loaded.
+        library_dirs.append(str(homebrew_xerces_dir / "lib"))
+        include_dirs.append(str(homebrew_xerces_dir / "include"))
     libraries.append("xerces-c")
     extra_link_args = [
         f"-Wl,-rpath,@loader_path",
