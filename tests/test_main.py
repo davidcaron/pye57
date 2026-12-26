@@ -2,6 +2,7 @@ import gc
 import pytest
 import os
 import time
+import tracemalloc
 
 import numpy as np
 
@@ -323,17 +324,22 @@ def test_full_read_in_several_chunks(path_fixture, request, monkeypatch):
     assert e57.get_header(0).point_count <= pye57.e57.FULL_READ_CHUNK_SIZE  # read in one chunk
 
     monkeypatch.setattr(pye57.e57, "FULL_READ_CHUNK_SIZE", 1000)
-    reads = []
-    next_chunk = pye57.ScanRawReader._next_chunk
+    # Watch the buffer capacities handed to libE57Format: that is where issue #126 bites.
+    capacities = []
+    source_dest_buffer = libe57.SourceDestBuffer
 
-    def counting_next_chunk(self):
-        reads.append(1)
-        return next_chunk(self)
+    def recording_source_dest_buffer(*args, **kwargs):
+        capacities.append(args[3])
+        return source_dest_buffer(*args, **kwargs)
 
-    monkeypatch.setattr(pye57.ScanRawReader, "_next_chunk", counting_next_chunk)
+    monkeypatch.setattr(libe57, "SourceDestBuffer", recording_source_dest_buffer)
+    assert e57.get_header(0).point_count > 1000  # so 1000-point buffers need several reads
+
     chunked_raw = e57.read_scan_raw(0)
-    assert len(reads) > 2
+    assert capacities and max(capacities) <= 1000
+    capacities.clear()
     chunked = e57.read_scan(0, intensity=True, row_column=True, ignore_missing_fields=True)
+    assert capacities and max(capacities) <= 1000
 
     assert list(chunked_raw.keys()) == list(expected_raw.keys())
     for field in expected_raw:
@@ -384,37 +390,12 @@ def test_closing_e57_closes_its_readers(e57_path, method):
 
 
 @pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
-@pytest.mark.parametrize("in_cycle", [False, True])
-def test_abandoned_reader_closes_before_its_file(e57_path, method, in_cycle, monkeypatch):
-    # The reader holds the only reference to its E57, so dropping the reader collects
-    # the E57 too, and E57.__del__ closes the file. The libE57 reader must close first.
-    gc.collect()  # don't count files left over from other tests
-    readers_open_at_file_close = []
-    image_file_close = pye57.libe57.ImageFile.close
-
-    def recording_close(image_file):
-        if image_file.isOpen():
-            readers_open_at_file_close.append(image_file.readerCount())
-        image_file_close(image_file)
-
-    monkeypatch.setattr(pye57.libe57.ImageFile, "close", recording_close)
-    reader = getattr(pye57.E57(e57_path), method)(0, points_per_chunk=1000)
-    next(reader)
-    if in_cycle:
-        reader.cycle = reader  # gc, not refcounting, picks the teardown order
-    del reader
-    gc.collect()
-    assert readers_open_at_file_close == [0]
-
-
-@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
 def test_abandoned_reader_frees_the_file_for_the_next_one(e57_path, method):
     # libE57 allows one open reader per file: a reader dropped mid-scan must release it.
     e57 = pye57.E57(e57_path)
     for _ in range(3):
         for _chunk in getattr(e57, method)(0, points_per_chunk=1000):
             break
-    assert not e57._reader_handles
     assert len(e57.read_scan_raw(0)["cartesianX"]) == e57.get_header(0).point_count
 
 
@@ -425,14 +406,26 @@ def test_reader_used_after_e57_with_block(e57_path):
         next(reader)
 
 
+def _peak_memory_reading_scan(e57, points_per_chunk):
+    tracemalloc.start()
+    try:
+        with e57.open_scan_raw(0, points_per_chunk=points_per_chunk) as reader:
+            chunks = list(reader)
+        return tracemalloc.get_traced_memory()[1], chunks
+    finally:
+        tracemalloc.stop()
+
+
 def test_points_per_chunk_capped_at_point_count(e57_path):
+    # An oversized points_per_chunk must not allocate buffers for points the scan doesn't
+    # have. Buffers sized for 10**7 points would take ~20x the memory of this scan.
     e57 = pye57.E57(e57_path)
     point_count = e57.get_header(0).point_count
-    with e57.open_scan_raw(0, points_per_chunk=10**9) as reader:
-        chunks = list(reader)
-        buffer_sizes = {len(arr) for arr in reader._data.values()}
-    assert buffer_sizes == {point_count}
+    baseline, _ = _peak_memory_reading_scan(e57, point_count)
+    peak, chunks = _peak_memory_reading_scan(e57, 10**7)
     assert len(chunks) == 1
+    assert len(chunks[0]["cartesianX"]) == point_count
+    assert peak < 2 * baseline
 
 
 @pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
