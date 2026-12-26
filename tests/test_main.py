@@ -370,6 +370,41 @@ def test_closing_e57_closes_its_readers(e57_path, method):
         next(reader)
 
 
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+@pytest.mark.parametrize("in_cycle", [False, True])
+def test_abandoned_reader_closes_before_its_file(e57_path, method, in_cycle, monkeypatch):
+    # The reader holds the only reference to its E57, so dropping the reader collects
+    # the E57 too, and E57.__del__ closes the file. The libE57 reader must close first.
+    gc.collect()  # don't count files left over from other tests
+    readers_open_at_file_close = []
+    image_file_close = pye57.libe57.ImageFile.close
+
+    def recording_close(image_file):
+        if image_file.isOpen():
+            readers_open_at_file_close.append(image_file.readerCount())
+        image_file_close(image_file)
+
+    monkeypatch.setattr(pye57.libe57.ImageFile, "close", recording_close)
+    reader = getattr(pye57.E57(e57_path), method)(0, points_per_chunk=1000)
+    next(reader)
+    if in_cycle:
+        reader.cycle = reader  # gc, not refcounting, picks the teardown order
+    del reader
+    gc.collect()
+    assert readers_open_at_file_close == [0]
+
+
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_abandoned_reader_frees_the_file_for_the_next_one(e57_path, method):
+    # libE57 allows one open reader per file: a reader dropped mid-scan must release it.
+    e57 = pye57.E57(e57_path)
+    for _ in range(3):
+        for _chunk in getattr(e57, method)(0, points_per_chunk=1000):
+            break
+    assert not e57._reader_handles
+    assert len(e57.read_scan_raw(0)["cartesianX"]) == e57.get_header(0).point_count
+
+
 def test_reader_used_after_e57_with_block(e57_path):
     with pye57.E57(e57_path) as e57:
         reader = e57.open_scan(0, points_per_chunk=1000)

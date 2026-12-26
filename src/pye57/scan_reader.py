@@ -45,7 +45,6 @@ class ScanRawReader:
         self._reader = None
         self._closed = False
         self._exhausted = False
-        e57._readers.add(self)
 
     def _resolve_fields(self, fields: Optional[List[str]], ignore_unsupported_fields: bool) -> Dict[str, str]:
         """Map each field to read to its numpy dtype, rejecting unsupported fields."""
@@ -83,7 +82,7 @@ class ScanRawReader:
         if self._exhausted:
             # An exhausted iterator keeps signalling the end.
             return None
-        if self._closed:
+        if self._closed or not self._image_file.isOpen():
             if not self._image_file.isOpen():
                 raise ValueError("I/O operation on closed E57 file")
             raise ValueError("read() called on a closed ScanRawReader")
@@ -115,11 +114,21 @@ class ScanRawReader:
             self._data[field] = arr
 
         self._reader = self._scan_node["points"].reader(buffers)
+        self._e57._reader_handles.add(self._reader)
 
     def close(self) -> None:
-        if self._reader is not None and self._reader.isOpen():
-            self._reader.close()
+        # getattr: __del__ also runs on instances whose __init__ raised.
+        reader = getattr(self, "_reader", None)
+        if reader is not None:
+            if reader.isOpen():
+                reader.close()
+            self._e57._reader_handles.discard(reader)
         self._closed = True
+
+    def __del__(self) -> None:
+        # Release the libE57 reader as soon as this one is dropped: libE57 allows one
+        # open reader per file, and E57._reader_handles would otherwise keep it open.
+        self.close()
 
     def __enter__(self) -> "ScanRawReader":
         return self
