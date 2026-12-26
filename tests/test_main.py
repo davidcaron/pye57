@@ -25,6 +25,22 @@ def sample_data(*args):
     return os.path.join(here, "test_data", *args)
 
 
+def assert_transformed_points_match(actual, expected):
+    """Compare read_scan-style outputs produced through different chunkings.
+
+    Integer fields must match exactly. Float fields are compared to within rounding:
+    the pose transform uses np.dot, whose BLAS (e.g. Accelerate on macOS) rounds the
+    last bit differently depending on array shape, i.e. on how the scan was chunked.
+    rtol=1e-12 is ~0.3 um on coordinates of 3e5 m, far below any real difference.
+    """
+    for field in expected:
+        assert actual[field].dtype == expected[field].dtype, field
+        if np.issubdtype(expected[field].dtype, np.floating):
+            np.testing.assert_allclose(actual[field], expected[field], rtol=1e-12, atol=0, err_msg=field)
+        else:
+            np.testing.assert_array_equal(actual[field], expected[field], err_msg=field)
+
+
 def delete_retry(path):
     try:
         if os.path.exists(path):
@@ -269,11 +285,7 @@ def test_open_scan_matches_read_scan(e57_path):
     assert len(chunks) > 1
     combined = pye57.concatenate_chunks(chunks)
     assert sorted(combined.keys()) == sorted(expected.keys())
-    for field in expected:
-        if np.issubdtype(expected[field].dtype, np.floating):
-            np.testing.assert_allclose(combined[field], expected[field])
-        else:
-            np.testing.assert_array_equal(combined[field], expected[field])
+    assert_transformed_points_match(combined, expected)
 
 
 def test_open_scan_raw_matches_read_scan_raw(e57_path):
@@ -313,11 +325,13 @@ def test_full_read_in_several_chunks(path_fixture, request, monkeypatch):
     assert len(reads) > 2
     chunked = e57.read_scan(0, intensity=True, row_column=True, ignore_missing_fields=True)
 
-    for full, chunked_data in [(expected_raw, chunked_raw), (expected, chunked)]:
-        assert list(chunked_data.keys()) == list(full.keys())
-        for field in full:
-            assert chunked_data[field].dtype == full[field].dtype
-            np.testing.assert_array_equal(chunked_data[field], full[field])
+    assert list(chunked_raw.keys()) == list(expected_raw.keys())
+    for field in expected_raw:
+        # Raw values are decoded, not computed: they must match bit for bit.
+        assert chunked_raw[field].dtype == expected_raw[field].dtype
+        np.testing.assert_array_equal(chunked_raw[field], expected_raw[field])
+    assert list(chunked.keys()) == list(expected.keys())
+    assert_transformed_points_match(chunked, expected)
 
 
 @pytest.mark.parametrize("points_per_chunk", [0, -1, 1.5, "1000", None, True])
@@ -337,8 +351,7 @@ def test_open_scan_default_chunk_size_matches_read_scan(e57_path):
         combined = pye57.concatenate_chunks(list(reader))
 
     assert list(combined.keys()) == list(expected.keys())
-    for field in expected:
-        np.testing.assert_array_equal(combined[field], expected[field])
+    assert_transformed_points_match(combined, expected)
 
 
 @pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
