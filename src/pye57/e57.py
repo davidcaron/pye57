@@ -1,6 +1,5 @@
 import uuid
 import os
-import weakref
 from typing import Dict
 from enum import Enum
 
@@ -64,8 +63,10 @@ class E57:
         if mode not in "rw":
             raise ValueError("Only 'r' and 'w' modes are supported")
         self.path = path
-        # Open chunked readers, closed by close() before the file is.
-        self._readers = weakref.WeakSet()
+        # libE57 reader handles opened by chunked readers, closed by close() before the
+        # file is. Held strongly: they reference nothing in Python, so no cycle, and gc
+        # can't drop them before E57.__del__ runs.
+        self._reader_handles = set()
         try:
             self.image_file = libe57.ImageFile(path, mode)
             if mode == "w":
@@ -88,8 +89,11 @@ class E57:
         self.close()
 
     def close(self):
-        for reader in list(getattr(self, "_readers", ())):
-            reader.close()
+        handles = getattr(self, "_reader_handles", set())
+        for handle in handles:
+            if handle.isOpen():
+                handle.close()
+        handles.clear()
         if hasattr(self, "image_file"):
             self.image_file.close()
 
