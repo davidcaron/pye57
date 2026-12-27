@@ -192,7 +192,9 @@ class ScanReader:
         if row_column:
             fields.append("rowIndex")
             fields.append("columnIndex")
-        fields.append(valid_field)
+        # The invalid state is optional in E57 files
+        if valid_field in header.point_fields:
+            fields.append(valid_field)
 
         for field in fields[:]:
             if field not in header.point_fields:
