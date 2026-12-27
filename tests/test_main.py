@@ -1,6 +1,8 @@
+import gc
 import pytest
 import os
 import time
+import tracemalloc
 
 import numpy as np
 
@@ -22,6 +24,22 @@ def test_hi():
 def sample_data(*args):
     here = os.path.split(__file__)[0]
     return os.path.join(here, "test_data", *args)
+
+
+def assert_transformed_points_match(actual, expected):
+    """Compare read_scan-style outputs produced through different chunkings.
+
+    Integer fields must match exactly. Float fields are compared to within rounding:
+    the pose transform uses np.dot, whose BLAS (e.g. Accelerate on macOS) rounds the
+    last bit differently depending on array shape, i.e. on how the scan was chunked.
+    rtol=1e-12 is ~0.3 um on coordinates of 3e5 m, far below any real difference.
+    """
+    for field in expected:
+        assert actual[field].dtype == expected[field].dtype, field
+        if np.issubdtype(expected[field].dtype, np.floating):
+            np.testing.assert_allclose(actual[field], expected[field], rtol=1e-12, atol=0, err_msg=field)
+        else:
+            np.testing.assert_array_equal(actual[field], expected[field], err_msg=field)
 
 
 def delete_retry(path):
@@ -266,6 +284,234 @@ def test_read_raw(e57_path):
     assert sorted(fields) == sorted(data.keys())
     assert np.any(data["cartesianX"])
     assert len(data["cartesianX"]) == header.point_count
+
+
+def test_open_scan_matches_read_scan(e57_path):
+    e57 = pye57.E57(e57_path)
+    expected = e57.read_scan(0, intensity=True, row_column=True)
+
+    with e57.open_scan(0, points_per_chunk=1000, intensity=True, row_column=True) as reader:
+        chunks = list(reader)
+
+    assert len(chunks) > 1
+    combined = pye57.concatenate_chunks(chunks)
+    assert sorted(combined.keys()) == sorted(expected.keys())
+    assert_transformed_points_match(combined, expected)
+
+
+def test_open_scan_raw_matches_read_scan_raw(e57_path):
+    e57 = pye57.E57(e57_path)
+    expected = e57.read_scan_raw(0)
+
+    with e57.open_scan_raw(0, points_per_chunk=1000) as reader:
+        chunks = list(reader)
+
+    assert len(chunks) > 1, "expected multiple chunks given points_per_chunk=1000"
+    combined = pye57.concatenate_chunks(chunks)
+    assert sorted(combined.keys()) == sorted(expected.keys())
+    for field in expected:
+        np.testing.assert_array_equal(combined[field], expected[field])
+
+
+@pytest.mark.parametrize("path_fixture", ["e57_path", "e57_spherical_path"])
+def test_full_read_in_several_chunks(path_fixture, request, monkeypatch):
+    # read_scan and read_scan_raw never ask libE57Format for one buffer holding the whole scan,
+    # because buffers of 2**32 points or more come back corrupted (issue #126).
+    # Shrink the limit so the test file takes several chunks, and check nothing changes.
+    e57 = pye57.E57(request.getfixturevalue(path_fixture))
+    expected_raw = e57.read_scan_raw(0)
+    expected = e57.read_scan(0, intensity=True, row_column=True, ignore_missing_fields=True)
+    assert e57.get_header(0).point_count <= pye57.e57.FULL_READ_CHUNK_SIZE  # read in one chunk
+
+    monkeypatch.setattr(pye57.e57, "FULL_READ_CHUNK_SIZE", 1000)
+    # Watch the buffer capacities handed to libE57Format: that is where issue #126 bites.
+    capacities = []
+    source_dest_buffer = libe57.SourceDestBuffer
+
+    def recording_source_dest_buffer(*args, **kwargs):
+        capacities.append(args[3])
+        return source_dest_buffer(*args, **kwargs)
+
+    monkeypatch.setattr(libe57, "SourceDestBuffer", recording_source_dest_buffer)
+    assert e57.get_header(0).point_count > 1000  # so 1000-point buffers need several reads
+
+    chunked_raw = e57.read_scan_raw(0)
+    assert capacities and max(capacities) <= 1000
+    capacities.clear()
+    chunked = e57.read_scan(0, intensity=True, row_column=True, ignore_missing_fields=True)
+    assert capacities and max(capacities) <= 1000
+
+    assert list(chunked_raw.keys()) == list(expected_raw.keys())
+    for field in expected_raw:
+        # Raw values are decoded, not computed: they must match bit for bit.
+        assert chunked_raw[field].dtype == expected_raw[field].dtype
+        np.testing.assert_array_equal(chunked_raw[field], expected_raw[field])
+    assert list(chunked.keys()) == list(expected.keys())
+    assert_transformed_points_match(chunked, expected)
+
+
+@pytest.mark.parametrize("points_per_chunk", [0, -1, 1.5, "1000", None, True])
+def test_points_per_chunk_must_be_positive_int(e57_path, points_per_chunk):
+    e57 = pye57.E57(e57_path)
+    with pytest.raises(ValueError, match="points_per_chunk"):
+        e57.open_scan_raw(0, points_per_chunk=points_per_chunk)
+    with pytest.raises(ValueError, match="points_per_chunk"):
+        e57.open_scan(0, points_per_chunk=points_per_chunk)
+
+
+def test_open_scan_default_chunk_size_matches_read_scan(e57_path):
+    e57 = pye57.E57(e57_path)
+    expected = e57.read_scan(0, intensity=True, row_column=True)
+
+    with e57.open_scan(0, intensity=True, row_column=True) as reader:
+        combined = pye57.concatenate_chunks(list(reader))
+
+    assert list(combined.keys()) == list(expected.keys())
+    assert_transformed_points_match(combined, expected)
+
+
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_reader_keeps_e57_alive(e57_path, method):
+    # The reader is the only reference to its E57; collecting the E57 used to close the file.
+    reader = getattr(pye57.E57(e57_path), method)(0, points_per_chunk=1000)
+    gc.collect()
+    with reader:
+        assert len(next(reader)["cartesianX"]) > 0
+
+
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_closing_e57_closes_its_readers(e57_path, method):
+    e57 = pye57.E57(e57_path)
+    reader = getattr(e57, method)(0, points_per_chunk=1000)
+    next(reader)
+    e57.close()  # used to segfault on the next read
+    with pytest.raises(ValueError, match="closed E57 file"):
+        next(reader)
+
+
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_abandoned_reader_frees_the_file_for_the_next_one(e57_path, method):
+    # libE57 allows one open reader per file: a reader dropped mid-scan must release it.
+    e57 = pye57.E57(e57_path)
+    for _ in range(3):
+        for _chunk in getattr(e57, method)(0, points_per_chunk=1000):
+            break
+    assert len(e57.read_scan_raw(0)["cartesianX"]) == e57.get_header(0).point_count
+
+
+def test_reader_used_after_e57_with_block(e57_path):
+    with pye57.E57(e57_path) as e57:
+        reader = e57.open_scan(0, points_per_chunk=1000)
+    with pytest.raises(ValueError, match="closed E57 file"):
+        next(reader)
+
+
+def _peak_memory_reading_scan(e57, points_per_chunk):
+    tracemalloc.start()
+    try:
+        with e57.open_scan_raw(0, points_per_chunk=points_per_chunk) as reader:
+            chunks = list(reader)
+        return tracemalloc.get_traced_memory()[1], chunks
+    finally:
+        tracemalloc.stop()
+
+
+def test_points_per_chunk_capped_at_point_count(e57_path):
+    # An oversized points_per_chunk must not allocate buffers for points the scan doesn't
+    # have. Buffers sized for 10**7 points would take ~20x the memory of this scan.
+    e57 = pye57.E57(e57_path)
+    point_count = e57.get_header(0).point_count
+    baseline, _ = _peak_memory_reading_scan(e57, point_count)
+    peak, chunks = _peak_memory_reading_scan(e57, 10**7)
+    assert len(chunks) == 1
+    assert len(chunks[0]["cartesianX"]) == point_count
+    assert peak < 2 * baseline
+
+
+@pytest.mark.parametrize("method", ["open_scan_raw", "open_scan"])
+def test_exhausted_reader_keeps_stopping(e57_path, method):
+    e57 = pye57.E57(e57_path)
+    with getattr(e57, method)(0, points_per_chunk=100_000) as reader:
+        assert len(list(reader)) > 1
+        assert list(reader) == []
+        assert reader.read() is None
+        with pytest.raises(StopIteration):
+            next(reader)
+
+
+def test_reader_closed_early_raises(e57_path):
+    e57 = pye57.E57(e57_path)
+    reader = e57.open_scan_raw(0, points_per_chunk=1000)
+    next(reader)
+    reader.close()
+    with pytest.raises(ValueError, match="closed ScanRawReader"):
+        next(reader)
+
+
+def test_open_scan_raw_rejects_unsupported_fields_at_open(e57_with_normals_path):
+    e57 = pye57.E57(e57_with_normals_path)
+    with pytest.raises(ValueError, match="Unsupported point fields"):
+        e57.open_scan_raw(0)  # before any read
+    with e57.open_scan_raw(0, ignore_unsupported_fields=True) as reader:
+        assert "cartesianX" in next(reader)
+
+
+def _write_empty_scan(path, spherical):
+    """Write a file whose only scan has zero points (write_scan_raw can't do this)."""
+    with pye57.E57(path, mode="w") as e57:
+        imf = e57.image_file
+        scan = libe57.StructureNode(imf)
+        scan.set("guid", libe57.StringNode(imf, "{empty-scan}"))
+        prototype = libe57.StructureNode(imf)
+        if spherical:
+            coordinates = ["sphericalRange", "sphericalAzimuth", "sphericalElevation"]
+            invalid_state = "sphericalInvalidState"
+        else:
+            coordinates = ["cartesianX", "cartesianY", "cartesianZ"]
+            invalid_state = "cartesianInvalidState"
+        for field in coordinates + ["intensity"]:
+            prototype.set(field, libe57.FloatNode(imf, 0.0, libe57.E57_DOUBLE, -10.0, 10.0))
+        prototype.set(invalid_state, libe57.IntegerNode(imf, 0, 0, 2))
+        codecs = libe57.VectorNode(imf, True)
+        scan.set("points", libe57.CompressedVectorNode(imf, prototype, codecs))
+        e57.data3d.append(scan)
+    return coordinates, invalid_state
+
+
+@pytest.mark.parametrize("spherical", [False, True])
+def test_read_empty_scan(temp_e57_write, spherical):
+    coordinates, invalid_state = _write_empty_scan(temp_e57_write, spherical)
+    e57 = pye57.E57(temp_e57_write)
+    assert e57.get_header(0).point_count == 0
+
+    raw = e57.read_scan_raw(0)
+    assert sorted(raw) == sorted(coordinates + ["intensity", invalid_state])
+    assert all(len(arr) == 0 for arr in raw.values())
+    assert raw["intensity"].dtype == np.float32
+
+    data = e57.read_scan(0, intensity=True)
+    expected_fields = set(coordinates + ["intensity", "cartesianX", "cartesianY", "cartesianZ"])
+    assert set(data) == expected_fields
+    assert all(len(arr) == 0 for arr in data.values())
+    assert data["cartesianX"].dtype == np.float64
+
+    with e57.open_scan(0, intensity=True) as reader:
+        assert list(reader) == []
+    e57.close()
+
+
+def test_points_per_chunk_capped_below_libe57_limit(e57_path, monkeypatch):
+    # Issue #126: libE57Format corrupts reads through buffers of 2**32 points or more.
+    assert pye57.scan_reader.MAX_POINTS_PER_CHUNK < 2**32
+    monkeypatch.setattr(pye57.scan_reader, "MAX_POINTS_PER_CHUNK", 1000)
+    e57 = pye57.E57(e57_path)
+    expected = e57.read_scan_raw(0)
+    with e57.open_scan_raw(0, points_per_chunk=10**9) as reader:
+        chunks = list(reader)
+    assert max(len(c["cartesianX"]) for c in chunks) == 1000
+    combined = pye57.concatenate_chunks(chunks)
+    for field in expected:
+        np.testing.assert_array_equal(combined[field], expected[field])
 
 
 def test_read_write_single_scan(e57_path, temp_e57_write):
