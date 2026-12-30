@@ -331,8 +331,11 @@ class E57:
             bb_min_scaled = np.array([scan_header.xMinimum, scan_header.yMinimum, scan_header.zMinimum])
             bb_max_scaled = np.array([scan_header.xMaximum, scan_header.yMaximum, scan_header.zMaximum])
         else:
-            bb_min_scaled = self.to_global(bb_min.reshape(-1, 3), rotation, translation)[0]
-            bb_max_scaled = self.to_global(bb_max.reshape(-1, 3), rotation, translation)[0]
+            # with a rotation, any of the 8 corners can hold the new minimum or maximum
+            corners = np.array(np.meshgrid(*zip(bb_min, bb_max))).reshape(3, -1).T
+            corners = self.to_global(corners, rotation, translation)
+            bb_min_scaled = corners.min(axis=0)
+            bb_max_scaled = corners.max(axis=0)
 
         bbox_node.set("xMinimum", libe57.FloatNode(self.image_file, bb_min_scaled[0]))
         bbox_node.set("xMaximum", libe57.FloatNode(self.image_file, bb_max_scaled[0]))
