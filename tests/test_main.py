@@ -741,8 +741,8 @@ def test_write_e57_with_rowindex_and_columnindex_omiting_low_values(temp_e57_wri
     assert os.path.isfile(temp_e57_write)
 
 
-@pytest.mark.parametrize("angle", [0, 45, 90, 200])
-def test_write_cartesian_bounds_with_rotation(temp_e57_write, angle):
+@pytest.mark.parametrize("angle", [0, 45, 90])
+def test_write_cartesian_bounds_in_local_coordinates(temp_e57_write, angle):
     data = {
         "cartesianX": np.array([0.0, 1.0, 0.0]),
         "cartesianY": np.array([0.0, 0.0, 2.0]),
@@ -756,11 +756,8 @@ def test_write_cartesian_bounds_with_rotation(temp_e57_write, angle):
 
     with pye57.E57(temp_e57_write) as e57:
         header = e57.get_header(0)
-        points = e57.read_scan(0)
+        points = e57.read_scan(0, transform=False)
         for axis in "xyz":
             values = points["cartesian" + axis.upper()]
-            assert getattr(header, axis + "Minimum") <= values.min() + 1e-6
-            assert getattr(header, axis + "Maximum") >= values.max() - 1e-6
-        if angle == 90:
-            assert np.allclose([header.xMinimum, header.yMinimum, header.zMinimum], [8, 20, 30])
-            assert np.allclose([header.xMaximum, header.yMaximum, header.zMaximum], [10, 21, 33])
+            assert getattr(header, axis + "Minimum") == values.min()
+            assert getattr(header, axis + "Maximum") == values.max()
