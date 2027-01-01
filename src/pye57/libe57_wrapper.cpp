@@ -19,21 +19,21 @@ PYBIND11_MAKE_OPAQUE(std::vector<SourceDestBuffer>);
 
 auto cast_node (Node &n) {
     NodeType type = n.type();
-    if (type == NodeType::E57_BLOB)
+    if (type == NodeType::TypeBlob)
         return py::cast(BlobNode(n));
-    else if (type == NodeType::E57_COMPRESSED_VECTOR)
+    else if (type == NodeType::TypeCompressedVector)
         return py::cast(CompressedVectorNode(n));
-    else if (type == NodeType::E57_FLOAT)
+    else if (type == NodeType::TypeFloat)
         return py::cast(FloatNode(n));
-    else if (type == NodeType::E57_INTEGER)
+    else if (type == NodeType::TypeInteger)
         return py::cast(IntegerNode(n));
-    else if (type == NodeType::E57_SCALED_INTEGER)
+    else if (type == NodeType::TypeScaledInteger)
         return py::cast(ScaledIntegerNode(n));
-    else if (type == NodeType::E57_STRING)
+    else if (type == NodeType::TypeString)
         return py::cast(StringNode(n));
-    else if (type == NodeType::E57_STRUCTURE)
+    else if (type == NodeType::TypeStructure)
         return py::cast(StructureNode(n));
-    else if (type == NodeType::E57_VECTOR)
+    else if (type == NodeType::TypeVector)
         return py::cast(VectorNode(n));
 }
 
@@ -48,7 +48,7 @@ PYBIND11_MODULE(libe57, m) {
             std::stringstream ss;
             e.report(__FILE__, __LINE__, __FUNCTION__, ss);
             std::string output = e.errorStr() + std::string("\n\n") + ss.str();
-            exc(output.c_str());
+            PyErr_SetString(exc.ptr(), output.c_str());
         }
     });
 
@@ -56,10 +56,11 @@ PYBIND11_MODULE(libe57, m) {
     m.attr("E57_FORMAT_MINOR") = E57_FORMAT_MINOR;
     m.attr("E57_LIBRARY_ID") = REVISION_ID;
     m.attr("E57_V1_0_URI") = "http://www.astm.org/COMMIT/E57/2010-e57-v1.0";
-    m.attr("CHECKSUM_POLICY_NONE") = CHECKSUM_POLICY_NONE;
-    m.attr("CHECKSUM_POLICY_SPARSE") = CHECKSUM_POLICY_SPARSE;
-    m.attr("CHECKSUM_POLICY_HALF") = CHECKSUM_POLICY_HALF;
-    m.attr("CHECKSUM_POLICY_ALL") = CHECKSUM_POLICY_ALL;
+    // ChecksumPolicy is not registered with pybind11, so expose the values as plain ints
+    m.attr("CHECKSUM_POLICY_NONE") = static_cast<int>(ChecksumPolicy::ChecksumNone);
+    m.attr("CHECKSUM_POLICY_SPARSE") = static_cast<int>(ChecksumPolicy::ChecksumSparse);
+    m.attr("CHECKSUM_POLICY_HALF") = static_cast<int>(ChecksumPolicy::ChecksumHalf);
+    m.attr("CHECKSUM_POLICY_ALL") = static_cast<int>(ChecksumPolicy::ChecksumAll);
     m.attr("E57_INT8_MIN") = INT8_MIN;
     // for some reason INT8_MAX casts to a string not to an int !
     m.attr("E57_INT8_MAX") = 127;
@@ -82,84 +83,84 @@ PYBIND11_MODULE(libe57, m) {
     m.attr("E57_DOUBLE_MIN") = DOUBLE_MIN;
     m.attr("E57_DOUBLE_MAX") = DOUBLE_MAX;
     py::enum_<NodeType>(m, "NodeType")
-        .value("E57_STRUCTURE", NodeType::E57_STRUCTURE)
-        .value("E57_VECTOR", NodeType::E57_VECTOR)
-        .value("E57_COMPRESSED_VECTOR", NodeType::E57_COMPRESSED_VECTOR)
-        .value("E57_INTEGER", NodeType::E57_INTEGER)
-        .value("E57_SCALED_INTEGER", NodeType::E57_SCALED_INTEGER)
-        .value("E57_FLOAT", NodeType::E57_FLOAT)
-        .value("E57_STRING", NodeType::E57_STRING)
-        .value("E57_BLOB", NodeType::E57_BLOB)
+        .value("E57_STRUCTURE", NodeType::TypeStructure)
+        .value("E57_VECTOR", NodeType::TypeVector)
+        .value("E57_COMPRESSED_VECTOR", NodeType::TypeCompressedVector)
+        .value("E57_INTEGER", NodeType::TypeInteger)
+        .value("E57_SCALED_INTEGER", NodeType::TypeScaledInteger)
+        .value("E57_FLOAT", NodeType::TypeFloat)
+        .value("E57_STRING", NodeType::TypeString)
+        .value("E57_BLOB", NodeType::TypeBlob)
         .export_values();
     py::enum_<FloatPrecision>(m, "FloatPrecision")
-        .value("E57_SINGLE", FloatPrecision::E57_SINGLE)
-        .value("E57_DOUBLE", FloatPrecision::E57_DOUBLE)
+        .value("E57_SINGLE", FloatPrecision::PrecisionSingle)
+        .value("E57_DOUBLE", FloatPrecision::PrecisionDouble)
         .export_values();
     py::enum_<MemoryRepresentation>(m, "MemoryRepresentation")
-        .value("E57_INT8", MemoryRepresentation::E57_INT8)
-        .value("E57_UINT8", MemoryRepresentation::E57_UINT8)
-        .value("E57_INT16", MemoryRepresentation::E57_INT16)
-        .value("E57_UINT16", MemoryRepresentation::E57_UINT16)
-        .value("E57_INT32", MemoryRepresentation::E57_INT32)
-        .value("E57_UINT32", MemoryRepresentation::E57_UINT32)
-        .value("E57_INT64", MemoryRepresentation::E57_INT64)
-        .value("E57_BOOL", MemoryRepresentation::E57_BOOL)
-        .value("E57_REAL32", MemoryRepresentation::E57_REAL32)
-        .value("E57_REAL64", MemoryRepresentation::E57_REAL64)
-        .value("E57_USTRING", MemoryRepresentation::E57_USTRING)
+        .value("E57_INT8", MemoryRepresentation::Int8)
+        .value("E57_UINT8", MemoryRepresentation::UInt8)
+        .value("E57_INT16", MemoryRepresentation::Int16)
+        .value("E57_UINT16", MemoryRepresentation::UInt16)
+        .value("E57_INT32", MemoryRepresentation::Int32)
+        .value("E57_UINT32", MemoryRepresentation::UInt32)
+        .value("E57_INT64", MemoryRepresentation::Int64)
+        .value("E57_BOOL", MemoryRepresentation::Bool)
+        .value("E57_REAL32", MemoryRepresentation::Real32)
+        .value("E57_REAL64", MemoryRepresentation::Real64)
+        .value("E57_USTRING", MemoryRepresentation::UString)
         .export_values();
     py::enum_<ErrorCode>(m, "ErrorCode")
-        .value("E57_SUCCESS", ErrorCode::E57_SUCCESS)
-        .value("E57_ERROR_BAD_CV_HEADER", ErrorCode::E57_ERROR_BAD_CV_HEADER)
-        .value("E57_ERROR_BAD_CV_PACKET", ErrorCode::E57_ERROR_BAD_CV_PACKET)
-        .value("E57_ERROR_CHILD_INDEX_OUT_OF_BOUNDS", ErrorCode::E57_ERROR_CHILD_INDEX_OUT_OF_BOUNDS)
-        .value("E57_ERROR_SET_TWICE", ErrorCode::E57_ERROR_SET_TWICE)
-        .value("E57_ERROR_HOMOGENEOUS_VIOLATION", ErrorCode::E57_ERROR_HOMOGENEOUS_VIOLATION)
-        .value("E57_ERROR_VALUE_NOT_REPRESENTABLE", ErrorCode::E57_ERROR_VALUE_NOT_REPRESENTABLE)
-        .value("E57_ERROR_SCALED_VALUE_NOT_REPRESENTABLE", ErrorCode::E57_ERROR_SCALED_VALUE_NOT_REPRESENTABLE)
-        .value("E57_ERROR_REAL64_TOO_LARGE", ErrorCode::E57_ERROR_REAL64_TOO_LARGE)
-        .value("E57_ERROR_EXPECTING_NUMERIC", ErrorCode::E57_ERROR_EXPECTING_NUMERIC)
-        .value("E57_ERROR_EXPECTING_USTRING", ErrorCode::E57_ERROR_EXPECTING_USTRING)
-        .value("E57_ERROR_INTERNAL", ErrorCode::E57_ERROR_INTERNAL)
-        .value("E57_ERROR_BAD_XML_FORMAT", ErrorCode::E57_ERROR_BAD_XML_FORMAT)
-        .value("E57_ERROR_XML_PARSER", ErrorCode::E57_ERROR_XML_PARSER)
-        .value("E57_ERROR_BAD_API_ARGUMENT", ErrorCode::E57_ERROR_BAD_API_ARGUMENT)
-        .value("E57_ERROR_FILE_IS_READ_ONLY", ErrorCode::E57_ERROR_FILE_IS_READ_ONLY)
-        .value("E57_ERROR_BAD_CHECKSUM", ErrorCode::E57_ERROR_BAD_CHECKSUM)
-        .value("E57_ERROR_OPEN_FAILED", ErrorCode::E57_ERROR_OPEN_FAILED)
-        .value("E57_ERROR_CLOSE_FAILED", ErrorCode::E57_ERROR_CLOSE_FAILED)
-        .value("E57_ERROR_READ_FAILED", ErrorCode::E57_ERROR_READ_FAILED)
-        .value("E57_ERROR_WRITE_FAILED", ErrorCode::E57_ERROR_WRITE_FAILED)
-        .value("E57_ERROR_LSEEK_FAILED", ErrorCode::E57_ERROR_LSEEK_FAILED)
-        .value("E57_ERROR_PATH_UNDEFINED", ErrorCode::E57_ERROR_PATH_UNDEFINED)
-        .value("E57_ERROR_BAD_BUFFER", ErrorCode::E57_ERROR_BAD_BUFFER)
-        .value("E57_ERROR_NO_BUFFER_FOR_ELEMENT", ErrorCode::E57_ERROR_NO_BUFFER_FOR_ELEMENT)
-        .value("E57_ERROR_BUFFER_SIZE_MISMATCH", ErrorCode::E57_ERROR_BUFFER_SIZE_MISMATCH)
-        .value("E57_ERROR_BUFFER_DUPLICATE_PATHNAME", ErrorCode::E57_ERROR_BUFFER_DUPLICATE_PATHNAME)
-        .value("E57_ERROR_BAD_FILE_SIGNATURE", ErrorCode::E57_ERROR_BAD_FILE_SIGNATURE)
-        .value("E57_ERROR_UNKNOWN_FILE_VERSION", ErrorCode::E57_ERROR_UNKNOWN_FILE_VERSION)
-        .value("E57_ERROR_BAD_FILE_LENGTH", ErrorCode::E57_ERROR_BAD_FILE_LENGTH)
-        .value("E57_ERROR_XML_PARSER_INIT", ErrorCode::E57_ERROR_XML_PARSER_INIT)
-        .value("E57_ERROR_DUPLICATE_NAMESPACE_PREFIX", ErrorCode::E57_ERROR_DUPLICATE_NAMESPACE_PREFIX)
-        .value("E57_ERROR_DUPLICATE_NAMESPACE_URI", ErrorCode::E57_ERROR_DUPLICATE_NAMESPACE_URI)
-        .value("E57_ERROR_BAD_PROTOTYPE", ErrorCode::E57_ERROR_BAD_PROTOTYPE)
-        .value("E57_ERROR_BAD_CODECS", ErrorCode::E57_ERROR_BAD_CODECS)
-        .value("E57_ERROR_VALUE_OUT_OF_BOUNDS", ErrorCode::E57_ERROR_VALUE_OUT_OF_BOUNDS)
-        .value("E57_ERROR_CONVERSION_REQUIRED", ErrorCode::E57_ERROR_CONVERSION_REQUIRED)
-        .value("E57_ERROR_BAD_PATH_NAME", ErrorCode::E57_ERROR_BAD_PATH_NAME)
-        .value("E57_ERROR_NOT_IMPLEMENTED", ErrorCode::E57_ERROR_NOT_IMPLEMENTED)
-        .value("E57_ERROR_BAD_NODE_DOWNCAST", ErrorCode::E57_ERROR_BAD_NODE_DOWNCAST)
-        .value("E57_ERROR_WRITER_NOT_OPEN", ErrorCode::E57_ERROR_WRITER_NOT_OPEN)
-        .value("E57_ERROR_READER_NOT_OPEN", ErrorCode::E57_ERROR_READER_NOT_OPEN)
-        .value("E57_ERROR_NODE_UNATTACHED", ErrorCode::E57_ERROR_NODE_UNATTACHED)
-        .value("E57_ERROR_ALREADY_HAS_PARENT", ErrorCode::E57_ERROR_ALREADY_HAS_PARENT)
-        .value("E57_ERROR_DIFFERENT_DEST_IMAGEFILE", ErrorCode::E57_ERROR_DIFFERENT_DEST_IMAGEFILE)
-        .value("E57_ERROR_IMAGEFILE_NOT_OPEN", ErrorCode::E57_ERROR_IMAGEFILE_NOT_OPEN)
-        .value("E57_ERROR_BUFFERS_NOT_COMPATIBLE", ErrorCode::E57_ERROR_BUFFERS_NOT_COMPATIBLE)
-        .value("E57_ERROR_TOO_MANY_WRITERS", ErrorCode::E57_ERROR_TOO_MANY_WRITERS)
-        .value("E57_ERROR_TOO_MANY_READERS", ErrorCode::E57_ERROR_TOO_MANY_READERS)
-        .value("E57_ERROR_BAD_CONFIGURATION", ErrorCode::E57_ERROR_BAD_CONFIGURATION)
-        .value("E57_ERROR_INVARIANCE_VIOLATION", ErrorCode::E57_ERROR_INVARIANCE_VIOLATION)
+        .value("E57_SUCCESS", ErrorCode::Success)
+        .value("E57_ERROR_BAD_CV_HEADER", ErrorCode::ErrorBadCVHeader)
+        .value("E57_ERROR_BAD_CV_PACKET", ErrorCode::ErrorBadCVPacket)
+        .value("E57_ERROR_CHILD_INDEX_OUT_OF_BOUNDS", ErrorCode::ErrorChildIndexOutOfBounds)
+        .value("E57_ERROR_SET_TWICE", ErrorCode::ErrorSetTwice)
+        .value("E57_ERROR_HOMOGENEOUS_VIOLATION", ErrorCode::ErrorHomogeneousViolation)
+        .value("E57_ERROR_VALUE_NOT_REPRESENTABLE", ErrorCode::ErrorValueNotRepresentable)
+        .value("E57_ERROR_SCALED_VALUE_NOT_REPRESENTABLE", ErrorCode::ErrorScaledValueNotRepresentable)
+        .value("E57_ERROR_REAL64_TOO_LARGE", ErrorCode::ErrorReal64TooLarge)
+        .value("E57_ERROR_EXPECTING_NUMERIC", ErrorCode::ErrorExpectingNumeric)
+        .value("E57_ERROR_EXPECTING_USTRING", ErrorCode::ErrorExpectingUString)
+        .value("E57_ERROR_INTERNAL", ErrorCode::ErrorInternal)
+        .value("E57_ERROR_BAD_XML_FORMAT", ErrorCode::ErrorBadXMLFormat)
+        .value("E57_ERROR_XML_PARSER", ErrorCode::ErrorXMLParser)
+        .value("E57_ERROR_BAD_API_ARGUMENT", ErrorCode::ErrorBadAPIArgument)
+        .value("E57_ERROR_FILE_IS_READ_ONLY", ErrorCode::ErrorFileReadOnly)
+        .value("E57_ERROR_BAD_CHECKSUM", ErrorCode::ErrorBadChecksum)
+        .value("E57_ERROR_OPEN_FAILED", ErrorCode::ErrorOpenFailed)
+        .value("E57_ERROR_CLOSE_FAILED", ErrorCode::ErrorCloseFailed)
+        .value("E57_ERROR_READ_FAILED", ErrorCode::ErrorReadFailed)
+        .value("E57_ERROR_WRITE_FAILED", ErrorCode::ErrorWriteFailed)
+        .value("E57_ERROR_LSEEK_FAILED", ErrorCode::ErrorSeekFailed)
+        .value("E57_ERROR_PATH_UNDEFINED", ErrorCode::ErrorPathUndefined)
+        .value("E57_ERROR_BAD_BUFFER", ErrorCode::ErrorBadBuffer)
+        .value("E57_ERROR_NO_BUFFER_FOR_ELEMENT", ErrorCode::ErrorNoBufferForElement)
+        .value("E57_ERROR_BUFFER_SIZE_MISMATCH", ErrorCode::ErrorBufferSizeMismatch)
+        .value("E57_ERROR_BUFFER_DUPLICATE_PATHNAME", ErrorCode::ErrorBufferDuplicatePathName)
+        .value("E57_ERROR_BAD_FILE_SIGNATURE", ErrorCode::ErrorBadFileSignature)
+        .value("E57_ERROR_UNKNOWN_FILE_VERSION", ErrorCode::ErrorUnknownFileVersion)
+        .value("E57_ERROR_BAD_FILE_LENGTH", ErrorCode::ErrorBadFileLength)
+        .value("E57_ERROR_XML_PARSER_INIT", ErrorCode::ErrorXMLParserInit)
+        .value("E57_ERROR_DUPLICATE_NAMESPACE_PREFIX", ErrorCode::ErrorDuplicateNamespacePrefix)
+        .value("E57_ERROR_DUPLICATE_NAMESPACE_URI", ErrorCode::ErrorDuplicateNamespaceURI)
+        .value("E57_ERROR_BAD_PROTOTYPE", ErrorCode::ErrorBadPrototype)
+        .value("E57_ERROR_BAD_CODECS", ErrorCode::ErrorBadCodecs)
+        .value("E57_ERROR_VALUE_OUT_OF_BOUNDS", ErrorCode::ErrorValueOutOfBounds)
+        .value("E57_ERROR_CONVERSION_REQUIRED", ErrorCode::ErrorConversionRequired)
+        .value("E57_ERROR_BAD_PATH_NAME", ErrorCode::ErrorBadPathName)
+        .value("E57_ERROR_NOT_IMPLEMENTED", ErrorCode::ErrorNotImplemented)
+        .value("E57_ERROR_BAD_NODE_DOWNCAST", ErrorCode::ErrorBadNodeDowncast)
+        .value("E57_ERROR_WRITER_NOT_OPEN", ErrorCode::ErrorWriterNotOpen)
+        .value("E57_ERROR_READER_NOT_OPEN", ErrorCode::ErrorReaderNotOpen)
+        .value("E57_ERROR_NODE_UNATTACHED", ErrorCode::ErrorNodeUnattached)
+        .value("E57_ERROR_ALREADY_HAS_PARENT", ErrorCode::ErrorAlreadyHasParent)
+        .value("E57_ERROR_DIFFERENT_DEST_IMAGEFILE", ErrorCode::ErrorDifferentDestImageFile)
+        .value("E57_ERROR_IMAGEFILE_NOT_OPEN", ErrorCode::ErrorImageFileNotOpen)
+        .value("E57_ERROR_BUFFERS_NOT_COMPATIBLE", ErrorCode::ErrorBuffersNotCompatible)
+        .value("E57_ERROR_TOO_MANY_WRITERS", ErrorCode::ErrorTooManyWriters)
+        .value("E57_ERROR_TOO_MANY_READERS", ErrorCode::ErrorTooManyReaders)
+        .value("E57_ERROR_BAD_CONFIGURATION", ErrorCode::ErrorBadConfiguration)
+        .value("E57_ERROR_INVARIANCE_VIOLATION", ErrorCode::ErrorInvarianceViolation)
         .export_values();
     py::class_<Node> cls_Node(m, "Node");
     cls_Node.def("type", &Node::type);
@@ -412,7 +413,7 @@ PYBIND11_MODULE(libe57, m) {
     });
 
     py::class_<FloatNode> cls_FloatNode(m, "FloatNode");
-    cls_FloatNode.def(py::init<e57::ImageFile, double, FloatPrecision, double, double>(), "destImageFile"_a, "value"_a=0.0, "precision"_a=E57_DOUBLE, "minimum"_a=-DBL_MAX, "maximum"_a=DBL_MAX);
+    cls_FloatNode.def(py::init<e57::ImageFile, double, FloatPrecision, double, double>(), "destImageFile"_a, "value"_a=0.0, "precision"_a=FloatPrecision::PrecisionDouble, "minimum"_a=-DBL_MAX, "maximum"_a=DBL_MAX);
     cls_FloatNode.def("value", &FloatNode::value);
     cls_FloatNode.def("precision", &FloatNode::precision);
     cls_FloatNode.def("minimum", &FloatNode::minimum);
@@ -500,7 +501,7 @@ PYBIND11_MODULE(libe57, m) {
     });
 
     py::class_<ImageFile> (m, "ImageFile")
-    .def(py::init<const std::string &, const std::string &, int>(), "fname"_a, "mode"_a, "checksumPolicy"_a=CHECKSUM_POLICY_ALL)
+    .def(py::init<const std::string &, const std::string &, int>(), "fname"_a, "mode"_a, "checksumPolicy"_a=static_cast<int>(ChecksumPolicy::ChecksumAll))
     .def("root", &ImageFile::root)
     .def("close", &ImageFile::close)
     .def("cancel", &ImageFile::cancel)
