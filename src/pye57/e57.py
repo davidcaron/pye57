@@ -331,8 +331,9 @@ class E57:
             bb_min_scaled = np.array([scan_header.xMinimum, scan_header.yMinimum, scan_header.zMinimum])
             bb_max_scaled = np.array([scan_header.xMaximum, scan_header.yMaximum, scan_header.zMaximum])
         else:
-            bb_min_scaled = self.to_global(bb_min.reshape(-1, 3), rotation, translation)[0]
-            bb_max_scaled = self.to_global(bb_max.reshape(-1, 3), rotation, translation)[0]
+            # cartesianBounds are in the local coordinate system of the points, before the pose
+            bb_min_scaled = bb_min
+            bb_max_scaled = bb_max
 
         bbox_node.set("xMinimum", libe57.FloatNode(self.image_file, bb_min_scaled[0]))
         bbox_node.set("xMaximum", libe57.FloatNode(self.image_file, bb_max_scaled[0]))
