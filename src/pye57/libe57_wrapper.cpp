@@ -48,7 +48,7 @@ PYBIND11_MODULE(libe57, m) {
             std::stringstream ss;
             e.report(__FILE__, __LINE__, __FUNCTION__, ss);
             std::string output = e.errorStr() + std::string("\n\n") + ss.str();
-            exc(output.c_str());
+            PyErr_SetString(exc.ptr(), output.c_str());
         }
     });
 
